@@ -32,39 +32,35 @@ ICLOUD_APP_PASSWORD=xxxx-xxxx-xxxx-xxxx
 
 ## Tools
 
-### Mail
+### Implemented now — Mail read and triage
 
 | Tool | Description |
 |------|-------------|
-| `mail_status` | Verify IMAP/SMTP connectivity |
-| `mail_mailboxes` | List all mailbox folders |
-| `mail_list` | List messages in a mailbox (paginated, newest first) |
-| `mail_read` | Fetch full message by UID (headers + body) |
-| `mail_search` | Search messages (IMAP SEARCH — subject, from, body, date range) |
-| `mail_send` | Send a message via SMTP |
-| `mail_mark` | Mark message as read/unread/flagged |
-| `mail_move` | Move message to another mailbox (archive, trash, etc.) |
+| `mail_status` | Verify IMAP connectivity and return basic INBOX metadata |
+| `mail_mailboxes` | List all mailbox folders with counts where available |
+| `mail_count` | Count messages matching filters without fetching bodies |
+| `mail_list` | List compact message envelopes, paginated and newest first |
+| `mail_search` | Search messages with bounded defaults and compact envelope results |
+| `mail_read` | Fetch one message by UID with allowlisted headers and bounded/truncated text body |
 
-### Calendar
+### Planned later — Mail write, cleanup, and Calendar
 
 | Tool | Description |
 |------|-------------|
-| `cal_status` | Verify CalDAV connectivity |
-| `cal_calendars` | List all calendars |
-| `cal_events` | List events in a date range (from one or all calendars) |
-| `cal_event` | Fetch a single event by UID (full details) |
-| `cal_search` | Search events by text (summary/description) |
-| `cal_create` | Create a new event (summary, start, end, location, description, recurrence) |
-| `cal_update` | Update an existing event |
-| `cal_delete` | Delete an event |
+| `mail_draft`, `mail_reply_draft`, `mail_forward_draft` | Draft-first write support; no immediate send |
+| `mail_send` | Optional explicit send tool, gated by config and user approval |
+| `mail_mark`, `mail_move`, `mail_delete` | Safe single-message organization |
+| `mail_bulk_*_plan`, `mail_bulk_*_apply` | Bulk operations split into plan/apply workflows |
+| `mail_top_senders`, `mail_storage_report`, `mail_rules_*` | Reporting and cleanup helpers |
+| `cal_*` | Calendar tools after Mail read/triage and draft support are reliable |
 
 ## Key Design Decisions
 
 - **Pure Go** — no Python, no Node, no CGo
 - **MCP SDK** — `github.com/modelcontextprotocol/go-sdk/mcp`
 - **IMAP** — `github.com/emersion/go-imap/v2` (well-maintained, modern Go IMAP client)
-- **SMTP** — `github.com/emersion/go-sasl` + `github.com/emersion/go-smtp` or stdlib `net/smtp`
-- **CalDAV** — `github.com/emersion/go-webdav` (includes CalDAV client, handles XML/WebDAV)
+- **SMTP (planned)** — `github.com/emersion/go-sasl` + `github.com/emersion/go-smtp` or stdlib `net/smtp`
+- **CalDAV (planned)** — `github.com/emersion/go-webdav` (includes CalDAV client, handles XML/WebDAV)
 - **Stdio transport** — standard MCP stdio, configure in `mcp.json`
 - **No network beyond Apple** — connects only to `imap.mail.me.com`, `smtp.mail.me.com`, `caldav.icloud.com`
 - **Credential handling** — env vars only, never written to disk by the server
@@ -79,44 +75,42 @@ ICLOUD_APP_PASSWORD=xxxx-xxxx-xxxx-xxxx
 
 ## Implementation Plan
 
-### Phase 1 — Mail (read)
+### Phase 1 — Mail read and triage
 
 1. Project scaffold (go.mod, main.go, cmd/, Makefile)
-2. IMAP client — connect, auth, keepalive
-3. `mail_status` — verify connectivity
-4. `mail_mailboxes` — list folders
-5. `mail_list` — list messages (envelope: from, subject, date, flags)
-6. `mail_read` — fetch full message body (text/plain preferred, fallback text/html)
-7. `mail_search` — IMAP SEARCH with criteria (from, subject, body, date range)
+2. Lazy serialized IMAP client — connect, auth, operation timeout, cancellation handling
+3. `mail_status` — verify IMAP connectivity
+4. `mail_mailboxes` — list folders with counts where available
+5. `mail_count` — count matching messages without fetching bodies
+6. `mail_list` — list bounded envelopes (from, subject, date, flags, UID)
+7. `mail_search` — bounded search with compact envelope results
+8. `mail_read` — fetch one message body (text/plain preferred, fallback cleaned text/html), with header allowlist and output truncation
 
-### Phase 2 — Mail (write)
+### Phase 2 — Draft-first mail write support
 
-8. `mail_send` — SMTP send (to, cc, bcc, subject, body)
-9. `mail_mark` — STORE flags (seen, flagged)
-10. `mail_move` — COPY + delete (move to trash/archive)
+9. `mail_draft` — save a new draft; no immediate send
+10. `mail_reply_draft` — create a threaded reply draft
+11. `mail_forward_draft` — create a forward draft
+12. `mail_send` — later optional explicit send tool, gated by config and user approval
 
-### Phase 3 — Calendar (read)
+### Phase 3 — Safe single-message organization
 
-11. CalDAV client — connect, auth, discover principal/home
-12. `cal_status` — verify connectivity
-13. `cal_calendars` — PROPFIND to list calendars
-14. `cal_events` — REPORT calendar-query for date range
-15. `cal_event` — GET single event ICS
-16. `cal_search` — REPORT with text-match filter
+13. `mail_mark` — STORE flags (seen, flagged)
+14. `mail_move` — copy/verify/delete move between mailboxes
+15. `mail_delete` — move to trash, not permanent delete by default
 
-### Phase 4 — Calendar (write)
+### Phase 4 — Bulk planning and apply
 
-17. `cal_create` — PUT new ICS to calendar
-18. `cal_update` — PUT modified ICS (fetch, modify, put)
-19. `cal_delete` — DELETE event URL
+16. Bulk move/delete/mark plan tools — compute candidates and write manifests
+17. Bulk move/delete/mark apply tools — apply a reviewed plan only after explicit approval
 
-### Phase 5 — Polish
+### Phase 5 — Reporting and cleanup helpers
 
-20. Connection pooling / reconnect on IMAP timeout
-21. Recurring event expansion (RRULE handling)
-22. Timezone handling (TZID parameter on events)
-23. Error handling (auth failure, network timeout, mailbox not found)
-24. Build & install instructions
+18. `mail_top_senders`, `mail_storage_report`, and saved cleanup rules
+
+### Phase 6 — Calendar later
+
+19. CalDAV read/write tools after Mail read/triage and draft support are reliable
 
 ## MCP config (once built)
 
@@ -151,7 +145,7 @@ During development:
 
 ## Dependencies
 
-- Go 1.24+
+- Go 1.25+
 - `github.com/modelcontextprotocol/go-sdk/mcp` — MCP server SDK
 - `github.com/emersion/go-imap/v2` — IMAP client
 - `github.com/emersion/go-sasl` — SASL auth

@@ -8,6 +8,8 @@ This file provides guidance to AI coding agents when working with code in this r
 
 ## Build and Development Commands
 
+Requires Go 1.25+.
+
 ```bash
 go build ./cmd/icloud-mcp      # build the binary
 go install ./cmd/icloud-mcp    # install to $GOPATH/bin
@@ -25,9 +27,9 @@ goimports -w .                 # format + fix imports (run before every commit)
 
 ### Core Packages
 
-- `internal/mail/` — IMAP client (connect, list, fetch, search, flags) and SMTP send
-- `internal/calendar/` — CalDAV client (list calendars, query events, CRUD)
-- `internal/mcp/` — MCP server setup, tool registration, request routing
+- `internal/mail/` — current IMAP read/triage client (connect, list, count, search, read); SMTP/drafts and organization tools are planned
+- `internal/calendar/` — planned CalDAV client (list calendars, query events, CRUD)
+- `internal/mcp/` — MCP server setup, typed tool registration, request routing
 
 ### External Dependencies
 
@@ -48,7 +50,7 @@ goimports -w .                 # format + fix imports (run before every commit)
 
 ## MCP Tool Pattern
 
-Use the typed MCP tool pattern:
+Use the typed `mcp.AddTool` pattern so input/output schemas are inferred from Go structs:
 
 ```go
 server := mcp.NewServer(&mcp.Implementation{
@@ -56,9 +58,10 @@ server := mcp.NewServer(&mcp.Implementation{
     Version: "0.1.0",
 }, nil)
 
-server.HandleTool("mail_list", "List messages in a mailbox", listSchema, handleMailList)
-server.HandleTool("cal_events", "List events in a date range", eventsSchema, handleCalEvents)
-// ...
+mcp.AddTool(server, &mcp.Tool{
+    Name:        "mail_list",
+    Description: "List compact message envelopes newest first with bounded pagination.",
+}, handleMailList)
 
 return server.Run(ctx, &mcp.StdioTransport{})
 ```
@@ -76,9 +79,9 @@ return server.Run(ctx, &mcp.StdioTransport{})
 
 ## Key Design Decisions
 
-- **Separate mail and calendar packages** — `internal/mail/` and `internal/calendar/` are independent. Either can be disabled if only one service is needed.
-- **Connection lifecycle** — IMAP connection opened on first tool call, kept alive for the session. CalDAV is stateless HTTP (new request per tool call). SMTP connects per send.
+- **Separate mail and calendar packages** — `internal/mail/` and planned `internal/calendar/` are independent. Either can be disabled if only one service is needed.
+- **Connection lifecycle** — IMAP connection opened on first tool call, kept alive for the session, and accessed serially. CalDAV is planned as stateless HTTP. SMTP is planned to connect per send.
 - **No credential storage** — env vars only. Never written to disk.
-- **ICS generation** — minimal. Use `text/template` for event creation, not a full iCalendar library. Keep it simple.
-- **Recurring events** — Phase 5 stretch goal. Initially return the RRULE as-is in event details without expansion.
-- **Message body extraction** — prefer `text/plain` part. Fall back to `text/html` with basic tag stripping. Don't try to render HTML.
+- **Draft-first writes** — draft tools should precede any direct SMTP send tool, and direct send should be gated by config and explicit user approval.
+- **Calendar later** — ICS generation and recurring event handling are future work, not part of the current Phase 1 implementation.
+- **Message body extraction** — prefer `text/plain` part. Fall back to cleaned `text/html`, cap fetched/output body bytes, and return only allowlisted headers.
