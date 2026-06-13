@@ -1,118 +1,84 @@
 # icloud-mcp
 
-A personal MCP server for iCloud Mail and Calendar — read/send email via IMAP/SMTP, manage calendar events via CalDAV. Go, stdio transport, your own code against your own data.
+[![CI](https://github.com/mcphailtom/icloud-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/mcphailtom/icloud-mcp/actions/workflows/ci.yml)
+
+A personal MCP server for iCloud Mail and Calendar, written in Go and exposed over stdio.
+
+The current implementation is intentionally narrow: **read-only iCloud Mail over IMAP**. SMTP, message organization, bulk cleanup, and Calendar support are planned but not wired yet.
+
+This project is not affiliated with or endorsed by Apple.
+
+## Status
+
+Implemented now:
+
+- iCloud Mail IMAP connection using an app-specific password
+- read-only MCP tools for mailbox triage
+- bounded list/search/read behavior
+- env-var-only credential loading
+- no message body or credential persistence
+
+Not implemented yet:
+
+- SMTP send or draft creation
+- mark/move/delete operations
+- bulk cleanup workflows
+- Calendar / CalDAV tools
+- attachment download
 
 ## Why
 
-Existing iCloud MCP servers are Python one-day projects or TypeScript npm packages. This is a from-scratch Go implementation you own and can audit.
+I wanted a small Go MCP server that I can audit end-to-end before letting an agent touch personal mail data. The design goal is boring, explicit code: Apple endpoints only, credentials from environment variables only, and narrow read tools before any write tools.
 
-## Architecture
+## Safety model
 
+- Credentials are read from `ICLOUD_EMAIL` and `ICLOUD_APP_PASSWORD`.
+- Use an iCloud **app-specific password**, never your primary Apple ID password.
+- Credentials are not written to disk by the server.
+- Message bodies are fetched only through explicit `mail_read` calls.
+- `mail_read` returns allowlisted headers and bounded/truncated body text.
+- List/search tools return compact envelopes, not full bodies.
+- Write, delete, and bulk operations are not part of the current implementation.
+
+## Requirements
+
+- Go 1.25+
+- iCloud account with Mail enabled
+- iCloud app-specific password
+- MCP client that can run stdio servers
+
+## Build and test
+
+```bash
+go test ./...
+go vet ./...
+go build ./cmd/icloud-mcp
 ```
-┌─────────────┐     stdio/JSON-RPC      ┌──────────────┐
-│  MCP Client │ ◄──────────────────────► │  icloud-mcp  │
-│  (pi, etc.) │                         │              │
-└─────────────┘                         └──────┬───────┘
-                                               │
-                              ┌─────────────────┼─────────────────┐
-                              │                 │                 │
-                              ▼                 ▼                 ▼
-                     imap.mail.me.com    smtp.mail.me.com   caldav.icloud.com
-                        (IMAP, read)       (SMTP, send)      (CalDAV, R/W)
+
+Install into your Go bin directory:
+
+```bash
+go install ./cmd/icloud-mcp
 ```
 
-## Authentication
+Run locally:
 
-Use an iCloud app-specific password. Set via env vars:
-
+```bash
+ICLOUD_EMAIL=you@icloud.com \
+ICLOUD_APP_PASSWORD=xxxx-xxxx-xxxx-xxxx \
+go run ./cmd/icloud-mcp serve
 ```
-ICLOUD_EMAIL=you@icloud.com
-ICLOUD_APP_PASSWORD=xxxx-xxxx-xxxx-xxxx
+
+## Configuration
+
+Set credentials in the environment used by your MCP client:
+
+```bash
+export ICLOUD_EMAIL=you@icloud.com
+export ICLOUD_APP_PASSWORD=xxxx-xxxx-xxxx-xxxx
 ```
 
-## Tools
-
-### Implemented now — Mail read and triage
-
-| Tool | Description |
-|------|-------------|
-| `mail_status` | Verify IMAP connectivity and return basic INBOX metadata |
-| `mail_mailboxes` | List all mailbox folders with counts where available |
-| `mail_count` | Count messages matching filters without fetching bodies |
-| `mail_list` | List compact message envelopes, paginated and newest first |
-| `mail_search` | Search messages with bounded defaults and compact envelope results |
-| `mail_read` | Fetch one message by UID with allowlisted headers and bounded/truncated text body |
-
-### Planned later — Mail write, cleanup, and Calendar
-
-| Tool | Description |
-|------|-------------|
-| `mail_draft`, `mail_reply_draft`, `mail_forward_draft` | Draft-first write support; no immediate send |
-| `mail_send` | Optional explicit send tool, gated by config and user approval |
-| `mail_mark`, `mail_move`, `mail_delete` | Safe single-message organization |
-| `mail_bulk_*_plan`, `mail_bulk_*_apply` | Bulk operations split into plan/apply workflows |
-| `mail_top_senders`, `mail_storage_report`, `mail_rules_*` | Reporting and cleanup helpers |
-| `cal_*` | Calendar tools after Mail read/triage and draft support are reliable |
-
-## Key Design Decisions
-
-- **Pure Go** — no Python, no Node, no CGo
-- **MCP SDK** — `github.com/modelcontextprotocol/go-sdk/mcp`
-- **IMAP** — `github.com/emersion/go-imap/v2` (well-maintained, modern Go IMAP client)
-- **SMTP (planned)** — `github.com/emersion/go-sasl` + `github.com/emersion/go-smtp` or stdlib `net/smtp`
-- **CalDAV (planned)** — `github.com/emersion/go-webdav` (includes CalDAV client, handles XML/WebDAV)
-- **Stdio transport** — standard MCP stdio, configure in `mcp.json`
-- **No network beyond Apple** — connects only to `imap.mail.me.com`, `smtp.mail.me.com`, `caldav.icloud.com`
-- **Credential handling** — env vars only, never written to disk by the server
-
-## iCloud connection details
-
-| Service | Host | Port | Auth |
-|---------|------|------|------|
-| IMAP | `imap.mail.me.com` | 993 (TLS) | app-specific password |
-| SMTP | `smtp.mail.me.com` | 587 (STARTTLS) | app-specific password |
-| CalDAV | `caldav.icloud.com` | 443 (HTTPS) | app-specific password |
-
-## Implementation Plan
-
-### Phase 1 — Mail read and triage
-
-1. Project scaffold (go.mod, main.go, cmd/, Makefile)
-2. Lazy serialized IMAP client — connect, auth, operation timeout, cancellation handling
-3. `mail_status` — verify IMAP connectivity
-4. `mail_mailboxes` — list folders with counts where available
-5. `mail_count` — count matching messages without fetching bodies
-6. `mail_list` — list bounded envelopes (from, subject, date, flags, UID)
-7. `mail_search` — bounded search with compact envelope results
-8. `mail_read` — fetch one message body (text/plain preferred, fallback cleaned text/html), with header allowlist and output truncation
-
-### Phase 2 — Draft-first mail write support
-
-9. `mail_draft` — save a new draft; no immediate send
-10. `mail_reply_draft` — create a threaded reply draft
-11. `mail_forward_draft` — create a forward draft
-12. `mail_send` — later optional explicit send tool, gated by config and user approval
-
-### Phase 3 — Safe single-message organization
-
-13. `mail_mark` — STORE flags (seen, flagged)
-14. `mail_move` — copy/verify/delete move between mailboxes
-15. `mail_delete` — move to trash, not permanent delete by default
-
-### Phase 4 — Bulk planning and apply
-
-16. Bulk move/delete/mark plan tools — compute candidates and write manifests
-17. Bulk move/delete/mark apply tools — apply a reviewed plan only after explicit approval
-
-### Phase 5 — Reporting and cleanup helpers
-
-18. `mail_top_senders`, `mail_storage_report`, and saved cleanup rules
-
-### Phase 6 — Calendar later
-
-19. CalDAV read/write tools after Mail read/triage and draft support are reliable
-
-## MCP config (once built)
+Example MCP config once installed:
 
 ```json
 {
@@ -143,20 +109,103 @@ During development:
 }
 ```
 
+## Implemented tools
+
+### Mail read and triage
+
+| Tool | Description |
+|------|-------------|
+| `mail_status` | Verify IMAP connectivity and return basic INBOX metadata |
+| `mail_mailboxes` | List all mailbox folders with counts where available |
+| `mail_count` | Count messages matching filters without fetching bodies |
+| `mail_list` | List compact message envelopes, paginated and newest first |
+| `mail_search` | Search messages with bounded defaults and compact envelope results |
+| `mail_read` | Fetch one message by UID with allowlisted headers and bounded/truncated text body |
+
+## Planned roadmap
+
+### Draft-first mail write support
+
+- `mail_draft` — save a new draft; no immediate send
+- `mail_reply_draft` — create a threaded reply draft
+- `mail_forward_draft` — create a forward draft
+- `mail_send` — optional explicit send tool, gated by config and user approval
+
+### Safe organization
+
+- `mail_mark` — mark one message read/unread/flagged
+- `mail_move` — copy/verify/delete move between mailboxes
+- `mail_delete` — move to trash, not permanent delete by default
+
+### Bulk planning and apply
+
+Bulk tools should be split into plan/apply workflows, with apply requiring explicit user approval.
+
+- `mail_bulk_move_plan` / `mail_bulk_move_apply`
+- `mail_bulk_delete_plan` / `mail_bulk_delete_apply`
+- `mail_bulk_mark_plan` / `mail_bulk_mark_apply`
+
+### Reporting and cleanup helpers
+
+- `mail_top_senders`
+- `mail_storage_report`
+- saved cleanup rules
+- unsubscribe metadata extraction
+
+### Calendar later
+
+Calendar / CalDAV tools remain planned future work after Mail read/triage and draft support are reliable.
+
+## Architecture
+
+```text
+cmd/icloud-mcp/
+  main.go                  — calls cmd.Execute()
+cmd/icloud-mcp/cmd/
+  root.go                  — root cobra command and signal context
+  serve.go                 — reads env, wires mail client + MCP server, runs stdio transport
+internal/mail/
+  client.go                — lazy serialized IMAP client, timeouts, close/reconnect
+  status.go                — account/status check
+  types.go                 — mail domain types and limits
+  mailboxes.go             — ListMailboxes
+  messages.go              — ListMessages
+  search.go                — CountMessages and Search
+  read.go                  — ReadMessage, MIME selection, body cleanup/truncation
+internal/mcp/
+  server.go                — MCP server construction
+  mail.go                  — typed tool handlers + input/output types
+```
+
+## iCloud endpoints
+
+| Service | Host | Port | Status |
+|---------|------|------|--------|
+| IMAP | `imap.mail.me.com` | 993 (TLS) | implemented |
+| SMTP | `smtp.mail.me.com` | 587 (STARTTLS) | planned |
+| CalDAV | `caldav.icloud.com` | 443 (HTTPS) | planned |
+
 ## Dependencies
 
-- Go 1.25+
 - `github.com/modelcontextprotocol/go-sdk/mcp` — MCP server SDK
 - `github.com/emersion/go-imap/v2` — IMAP client
-- `github.com/emersion/go-sasl` — SASL auth
-- `github.com/emersion/go-smtp` — SMTP client (or stdlib)
-- `github.com/emersion/go-webdav` — CalDAV client
 - `github.com/spf13/cobra` — CLI framework
 
-## Reference
+Planned dependencies may include:
 
-- MCP Go SDK: `github.com/modelcontextprotocol/go-sdk/mcp`
-- go-imap docs: https://pkg.go.dev/github.com/emersion/go-imap/v2
-- go-webdav docs: https://pkg.go.dev/github.com/emersion/go-webdav
-- CalDAV spec (RFC 4791): https://datatracker.ietf.org/doc/html/rfc4791
-- iCloud CalDAV endpoints: https://developer.apple.com/library/archive/documentation/DataManagement/Conceptual/CloudKitWebServicesReference/
+- `github.com/emersion/go-sasl`
+- `github.com/emersion/go-smtp`
+- `github.com/emersion/go-webdav`
+
+## Development notes
+
+Before committing Go changes:
+
+```bash
+goimports -w $(find cmd internal -name '*.go' -print)
+go test ./...
+go vet ./...
+go build ./cmd/icloud-mcp
+```
+
+The CI workflow runs formatting checks, tests, vet, and build on pushes and pull requests.
