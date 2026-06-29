@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/mcphailtom/icloud-mcp/internal/mail"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -30,16 +29,20 @@ type mailMailboxesOutput struct {
 	Mailboxes []mail.Mailbox `json:"mailboxes" jsonschema:"mailbox names and optional counts"`
 }
 
-type mailCountInput struct {
-	Mailbox  string `json:"mailbox,omitempty" jsonschema:"mailbox to count in; defaults to INBOX"`
+type mailFilterInput struct {
 	From     string `json:"from,omitempty" jsonschema:"sender text to match"`
 	Subject  string `json:"subject,omitempty" jsonschema:"subject text to match"`
 	Body     string `json:"body,omitempty" jsonschema:"body text to match server-side"`
 	Text     string `json:"text,omitempty" jsonschema:"any message text to match server-side"`
 	Since    string `json:"since,omitempty" jsonschema:"inclusive start date as YYYY-MM-DD or RFC3339"`
 	Before   string `json:"before,omitempty" jsonschema:"exclusive end date as YYYY-MM-DD or RFC3339"`
-	Unread   bool   `json:"unread,omitempty" jsonschema:"only count unread messages"`
-	LastDays int    `json:"last_days,omitempty" jsonschema:"optional recent window in days; defaults to 30 for body/text counts and is ignored when since is set"`
+	Unread   bool   `json:"unread,omitempty" jsonschema:"only match unread messages"`
+	LastDays int    `json:"last_days,omitempty" jsonschema:"optional recent window in days; ignored when since is set"`
+}
+
+type mailCountInput struct {
+	Mailbox string `json:"mailbox,omitempty" jsonschema:"mailbox to count in; defaults to INBOX"`
+	mailFilterInput
 }
 
 type mailListInput struct {
@@ -49,17 +52,10 @@ type mailListInput struct {
 }
 
 type mailSearchInput struct {
-	Mailbox  string `json:"mailbox,omitempty" jsonschema:"mailbox to search; defaults to INBOX"`
-	From     string `json:"from,omitempty" jsonschema:"sender text to match"`
-	Subject  string `json:"subject,omitempty" jsonschema:"subject text to match"`
-	Body     string `json:"body,omitempty" jsonschema:"body text to match server-side"`
-	Text     string `json:"text,omitempty" jsonschema:"any message text to match server-side"`
-	Since    string `json:"since,omitempty" jsonschema:"inclusive start date as YYYY-MM-DD or RFC3339"`
-	Before   string `json:"before,omitempty" jsonschema:"exclusive end date as YYYY-MM-DD or RFC3339"`
-	Unread   bool   `json:"unread,omitempty" jsonschema:"only return unread messages"`
-	LastDays int    `json:"last_days,omitempty" jsonschema:"recent window in days; defaults to 30 and is ignored when since is set"`
-	Limit    int    `json:"limit,omitempty" jsonschema:"maximum messages to return; default 25, hard max 100"`
-	Offset   int    `json:"offset,omitempty" jsonschema:"number of newest matches to skip"`
+	Mailbox string `json:"mailbox,omitempty" jsonschema:"mailbox to search; defaults to INBOX"`
+	mailFilterInput
+	Limit  int `json:"limit,omitempty" jsonschema:"maximum messages to return; default 25, hard max 100"`
+	Offset int `json:"offset,omitempty" jsonschema:"number of newest matches to skip"`
 }
 
 type mailReadInput struct {
@@ -144,7 +140,7 @@ func mailMailboxesHandler(mailClient MailService) sdk.ToolHandlerFor[mailMailbox
 
 func mailCountHandler(mailClient MailService) sdk.ToolHandlerFor[mailCountInput, mail.CountResult] {
 	return func(ctx context.Context, _ *sdk.CallToolRequest, input mailCountInput) (*sdk.CallToolResult, mail.CountResult, error) {
-		mailbox, err := normalizeMailbox(input.Mailbox)
+		mailbox, err := mail.NormalizeMailbox(input.Mailbox)
 		if err != nil {
 			return nil, mail.CountResult{}, err
 		}
@@ -163,16 +159,16 @@ func mailCountHandler(mailClient MailService) sdk.ToolHandlerFor[mailCountInput,
 
 func mailListHandler(mailClient MailService) sdk.ToolHandlerFor[mailListInput, mail.MessageList] {
 	return func(ctx context.Context, _ *sdk.CallToolRequest, input mailListInput) (*sdk.CallToolResult, mail.MessageList, error) {
-		mailbox, err := normalizeMailbox(input.Mailbox)
+		mailbox, err := mail.NormalizeMailbox(input.Mailbox)
 		if err != nil {
 			return nil, mail.MessageList{}, err
 		}
-		limit, offset, err := normalizePage(input.Limit, input.Offset, mail.DefaultListLimit, mail.MaxListLimit)
+		page, err := mail.NormalizePage(input.Limit, input.Offset, mail.DefaultListLimit, mail.MaxListLimit)
 		if err != nil {
 			return nil, mail.MessageList{}, err
 		}
 
-		messages, err := mailClient.ListMessages(ctx, mailbox, limit, offset)
+		messages, err := mailClient.ListMessages(ctx, mailbox, page.Limit, page.Offset)
 		if err != nil {
 			return nil, mail.MessageList{}, err
 		}
@@ -182,11 +178,11 @@ func mailListHandler(mailClient MailService) sdk.ToolHandlerFor[mailListInput, m
 
 func mailSearchHandler(mailClient MailService) sdk.ToolHandlerFor[mailSearchInput, mail.SearchResult] {
 	return func(ctx context.Context, _ *sdk.CallToolRequest, input mailSearchInput) (*sdk.CallToolResult, mail.SearchResult, error) {
-		mailbox, err := normalizeMailbox(input.Mailbox)
+		mailbox, err := mail.NormalizeMailbox(input.Mailbox)
 		if err != nil {
 			return nil, mail.SearchResult{}, err
 		}
-		limit, offset, err := normalizePage(input.Limit, input.Offset, mail.DefaultSearchLimit, mail.MaxSearchLimit)
+		page, err := mail.NormalizePage(input.Limit, input.Offset, mail.DefaultSearchLimit, mail.MaxSearchLimit)
 		if err != nil {
 			return nil, mail.SearchResult{}, err
 		}
@@ -195,7 +191,7 @@ func mailSearchHandler(mailClient MailService) sdk.ToolHandlerFor[mailSearchInpu
 			return nil, mail.SearchResult{}, err
 		}
 
-		messages, err := mailClient.SearchMessages(ctx, mailbox, criteria, limit, offset)
+		messages, err := mailClient.SearchMessages(ctx, mailbox, criteria, page.Limit, page.Offset)
 		if err != nil {
 			return nil, mail.SearchResult{}, err
 		}
@@ -205,7 +201,7 @@ func mailSearchHandler(mailClient MailService) sdk.ToolHandlerFor[mailSearchInpu
 
 func mailReadHandler(mailClient MailService) sdk.ToolHandlerFor[mailReadInput, mail.Message] {
 	return func(ctx context.Context, _ *sdk.CallToolRequest, input mailReadInput) (*sdk.CallToolResult, mail.Message, error) {
-		mailbox, err := normalizeMailbox(input.Mailbox)
+		mailbox, err := mail.NormalizeMailbox(input.Mailbox)
 		if err != nil {
 			return nil, mail.Message{}, err
 		}
@@ -222,50 +218,39 @@ func mailReadHandler(mailClient MailService) sdk.ToolHandlerFor[mailReadInput, m
 }
 
 func criteriaFromCountInput(input mailCountInput) (mail.SearchCriteria, error) {
-	defaultRecent := strings.TrimSpace(input.Body) != "" || strings.TrimSpace(input.Text) != ""
-	return buildCriteria(input.From, input.Subject, input.Body, input.Text, input.Since, input.Before, input.Unread, input.LastDays, defaultRecent)
+	criteria, err := criteriaFromFilterInput(input.mailFilterInput)
+	if err != nil {
+		return mail.SearchCriteria{}, err
+	}
+	return mail.NormalizeCountCriteria(criteria, input.LastDays)
 }
 
 func criteriaFromSearchInput(input mailSearchInput) (mail.SearchCriteria, error) {
-	return buildCriteria(input.From, input.Subject, input.Body, input.Text, input.Since, input.Before, input.Unread, input.LastDays, true)
+	criteria, err := criteriaFromFilterInput(input.mailFilterInput)
+	if err != nil {
+		return mail.SearchCriteria{}, err
+	}
+	return mail.NormalizeSearchCriteria(criteria, input.LastDays)
 }
 
-func buildCriteria(from, subject, body, text, sinceValue, beforeValue string, unread bool, lastDays int, defaultRecent bool) (mail.SearchCriteria, error) {
-	if lastDays < 0 {
-		return mail.SearchCriteria{}, fmt.Errorf("last_days must be >= 0")
-	}
-
-	criteria := mail.SearchCriteria{
-		From:       strings.TrimSpace(from),
-		Subject:    strings.TrimSpace(subject),
-		Body:       strings.TrimSpace(body),
-		Text:       strings.TrimSpace(text),
-		UnreadOnly: unread,
-	}
-
-	since, err := parseDateInput("since", sinceValue)
+func criteriaFromFilterInput(input mailFilterInput) (mail.SearchCriteria, error) {
+	since, err := parseDateInput("since", input.Since)
 	if err != nil {
 		return mail.SearchCriteria{}, err
 	}
-	before, err := parseDateInput("before", beforeValue)
+	before, err := parseDateInput("before", input.Before)
 	if err != nil {
 		return mail.SearchCriteria{}, err
 	}
-	if since == nil && lastDays > 0 {
-		t := time.Now().AddDate(0, 0, -lastDays)
-		since = &t
-	}
-	if since == nil && defaultRecent {
-		t := time.Now().AddDate(0, 0, -mail.DefaultSearchLastDays)
-		since = &t
-	}
-	if since != nil && before != nil && !since.Before(*before) {
-		return mail.SearchCriteria{}, fmt.Errorf("since must be before before")
-	}
-
-	criteria.Since = since
-	criteria.Before = before
-	return criteria, nil
+	return mail.SearchCriteria{
+		From:       input.From,
+		Subject:    input.Subject,
+		Body:       input.Body,
+		Text:       input.Text,
+		Since:      since,
+		Before:     before,
+		UnreadOnly: input.Unread,
+	}, nil
 }
 
 func parseDateInput(name, value string) (*time.Time, error) {
@@ -281,33 +266,4 @@ func parseDateInput(name, value string) (*time.Time, error) {
 		}
 	}
 	return nil, fmt.Errorf("%s must be YYYY-MM-DD or RFC3339", name)
-}
-
-func normalizeMailbox(value string) (string, error) {
-	mailbox := strings.TrimSpace(value)
-	if mailbox == "" {
-		return mail.DefaultMailbox, nil
-	}
-	for _, r := range mailbox {
-		if r == 0 || unicode.IsControl(r) {
-			return "", fmt.Errorf("mailbox contains invalid characters")
-		}
-	}
-	return mailbox, nil
-}
-
-func normalizePage(limit, offset, defaultLimit, maxLimit int) (int, int, error) {
-	if limit < 0 {
-		return 0, 0, fmt.Errorf("limit must be >= 0")
-	}
-	if offset < 0 {
-		return 0, 0, fmt.Errorf("offset must be >= 0")
-	}
-	if limit == 0 {
-		limit = defaultLimit
-	}
-	if limit > maxLimit {
-		limit = maxLimit
-	}
-	return limit, offset, nil
 }

@@ -98,7 +98,7 @@ type Message struct {
 	Headers             map[string]string `json:"headers,omitempty"`
 	HeadersTruncated    bool              `json:"headers_truncated"`
 	Body                string            `json:"body"`
-	BodyContent         string            `json:"body_content_type"`
+	BodyContentType     string            `json:"body_content_type"`
 	BodyTruncated       bool              `json:"body_truncated"`
 	BodyBytes           int               `json:"body_bytes"`
 	BodyLimitBytes      int               `json:"body_limit_bytes"`

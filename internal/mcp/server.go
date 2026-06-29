@@ -16,7 +16,6 @@ const (
 
 // MailService describes the mail behavior exposed through MCP tools.
 type MailService interface {
-	Account() string
 	Status(ctx context.Context) (*mail.Status, error)
 	ListMailboxes(ctx context.Context) ([]mail.Mailbox, error)
 	CountMessages(ctx context.Context, mailbox string, criteria mail.SearchCriteria) (*mail.CountResult, error)

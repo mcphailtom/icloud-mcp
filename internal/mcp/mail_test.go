@@ -25,10 +25,6 @@ type mockMailService struct {
 	lastUID      uint32
 }
 
-func (m *mockMailService) Account() string {
-	return "mock@example.com"
-}
-
 func (m *mockMailService) Status(context.Context) (*mail.Status, error) {
 	if m.err != nil {
 		return nil, m.err
@@ -85,7 +81,13 @@ func (m *mockMailService) ReadMessage(_ context.Context, mailbox string, uid uin
 	if m.message != nil {
 		return m.message, nil
 	}
-	return &mail.Message{UID: uid, Mailbox: mailbox, Subject: "read", Body: "body", BodyContent: "text/plain"}, nil
+	return &mail.Message{UID: uid, Mailbox: mailbox, Subject: "read", Body: "body", BodyContentType: "text/plain"}, nil
+}
+
+func TestNewRegistersMailTools(t *testing.T) {
+	require.NotPanics(t, func() {
+		_ = New(&mockMailService{})
+	})
 }
 
 func TestMailStatusHandler(t *testing.T) {
@@ -152,15 +154,17 @@ func TestMailCountHandlerPassesFilters(t *testing.T) {
 	handler := mailCountHandler(mock)
 
 	_, output, err := handler(context.Background(), nil, mailCountInput{
-		Mailbox:  "Archive",
-		From:     "apple",
-		Subject:  "receipt",
-		Body:     "total",
-		Text:     "order",
-		Since:    "2026-01-02",
-		Before:   "2026-02-03",
-		Unread:   true,
-		LastDays: 7,
+		Mailbox: "Archive",
+		mailFilterInput: mailFilterInput{
+			From:     "apple",
+			Subject:  "receipt",
+			Body:     "total",
+			Text:     "order",
+			Since:    "2026-01-02",
+			Before:   "2026-02-03",
+			Unread:   true,
+			LastDays: 7,
+		},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "Archive", mock.lastMailbox)
@@ -190,7 +194,7 @@ func TestMailCountHandlerDefaultsRecentWindowForBodyText(t *testing.T) {
 	handler := mailCountHandler(mock)
 	beforeCall := time.Now().AddDate(0, 0, -mail.DefaultSearchLastDays).Add(-time.Minute)
 
-	_, _, err := handler(context.Background(), nil, mailCountInput{Body: "invoice"})
+	_, _, err := handler(context.Background(), nil, mailCountInput{mailFilterInput: mailFilterInput{Body: "invoice"}})
 	require.NoError(t, err)
 	afterCall := time.Now().AddDate(0, 0, -mail.DefaultSearchLastDays).Add(time.Minute)
 
@@ -220,10 +224,10 @@ func TestMailSearchHandlerDefaultsRecentWindowAndPagination(t *testing.T) {
 func TestMailSearchHandlerRejectsInvalidDates(t *testing.T) {
 	handler := mailSearchHandler(&mockMailService{})
 
-	_, _, err := handler(context.Background(), nil, mailSearchInput{Since: "not-a-date"})
+	_, _, err := handler(context.Background(), nil, mailSearchInput{mailFilterInput: mailFilterInput{Since: "not-a-date"}})
 	require.EqualError(t, err, "since must be YYYY-MM-DD or RFC3339")
 
-	_, _, err = handler(context.Background(), nil, mailSearchInput{Since: "2026-02-01", Before: "2026-01-01"})
+	_, _, err = handler(context.Background(), nil, mailSearchInput{mailFilterInput: mailFilterInput{Since: "2026-02-01", Before: "2026-01-01"}})
 	require.EqualError(t, err, "since must be before before")
 }
 

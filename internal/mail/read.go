@@ -5,24 +5,17 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"html"
 	"io"
 	"mime/quotedprintable"
 	netmail "net/mail"
 	"net/textproto"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
-)
-
-var (
-	scriptStyleRE = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>`)
-	tagRE         = regexp.MustCompile(`(?s)<[^>]*>`)
-	spaceRE       = regexp.MustCompile(`\s+`)
 )
 
 var readableHeaderFields = []string{
@@ -61,8 +54,8 @@ func (c *Client) ReadMessage(ctx context.Context, mailbox string, uid uint32) (*
 
 	var message *Message
 	err := c.withClient(ctx, func(client *imapclient.Client) error {
-		if _, err := client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
-			return fmt.Errorf("imap select %q: %w", mailbox, err)
+		if _, err := selectReadOnly(client, mailbox); err != nil {
+			return err
 		}
 
 		uidSet := imap.UIDSetNum(imap.UID(uid))
@@ -120,7 +113,7 @@ func (c *Client) ReadMessage(ctx context.Context, mailbox string, uid uint32) (*
 		parsed.Headers = headers
 		parsed.HeadersTruncated = headersTruncated
 		parsed.Body = body
-		parsed.BodyContent = part.contentType
+		parsed.BodyContentType = part.contentType
 		parsed.BodyTruncated = truncated
 		parsed.BodyBytes = bodySize
 		parsed.BodyLimitBytes = MaxReadBodyBytes
@@ -292,7 +285,7 @@ func decodeTransfer(data []byte, encoding string) ([]byte, error) {
 		}
 		return decoded, nil
 	case "quoted-printable":
-		decoded, err := io.ReadAll(quotedPrintableReader(data))
+		decoded, err := io.ReadAll(quotedprintable.NewReader(bytes.NewReader(data)))
 		if err != nil {
 			return decoded, fmt.Errorf("decode quoted-printable body: %w", err)
 		}
@@ -300,10 +293,6 @@ func decodeTransfer(data []byte, encoding string) ([]byte, error) {
 	default:
 		return data, nil
 	}
-}
-
-func quotedPrintableReader(data []byte) io.Reader {
-	return quotedprintable.NewReader(bytes.NewReader(data))
 }
 
 func parseHeaders(headerBytes []byte) (map[string]string, bool) {
@@ -358,9 +347,29 @@ func truncateStringBytes(value string, maxBytes int) (string, bool) {
 }
 
 func stripHTML(input string) string {
-	withoutScripts := scriptStyleRE.ReplaceAllString(input, " ")
-	withoutTags := tagRE.ReplaceAllString(withoutScripts, " ")
-	unescaped := html.UnescapeString(withoutTags)
-	unescaped = strings.ReplaceAll(unescaped, "\u00a0", " ")
-	return strings.TrimSpace(spaceRE.ReplaceAllString(unescaped, " "))
+	root, err := html.Parse(strings.NewReader(input))
+	if err != nil {
+		return strings.TrimSpace(collapseWhitespace(input))
+	}
+
+	var text strings.Builder
+	writeHTMLText(&text, root, false)
+	return strings.TrimSpace(collapseWhitespace(text.String()))
+}
+
+func writeHTMLText(out *strings.Builder, node *html.Node, skip bool) {
+	if node.Type == html.ElementNode {
+		skip = skip || node.Data == "script" || node.Data == "style"
+	}
+	if !skip && node.Type == html.TextNode {
+		out.WriteString(node.Data)
+		out.WriteByte(' ')
+	}
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		writeHTMLText(out, child, skip)
+	}
+}
+
+func collapseWhitespace(input string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(input, "\u00a0", " ")), " ")
 }

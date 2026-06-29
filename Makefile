@@ -13,7 +13,11 @@ vet:
 	go vet ./...
 
 lint: vet
-	goimports -l .
+	@files=$$(goimports -l .); \
+	if [ -n "$$files" ]; then \
+		echo "$$files"; \
+		exit 1; \
+	fi
 
 fmt:
 	goimports -w .

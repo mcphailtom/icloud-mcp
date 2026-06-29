@@ -13,29 +13,60 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNormalizeLimit(t *testing.T) {
+func TestNormalizeMailbox(t *testing.T) {
+	mailbox, err := NormalizeMailbox("  Archive  ")
+	require.NoError(t, err)
+	assert.Equal(t, "Archive", mailbox)
+
+	mailbox, err = NormalizeMailbox("")
+	require.NoError(t, err)
+	assert.Equal(t, DefaultMailbox, mailbox)
+
+	_, err = NormalizeMailbox("bad\nmailbox")
+	require.EqualError(t, err, "mailbox contains invalid characters")
+}
+
+func TestNormalizePage(t *testing.T) {
 	tests := []struct {
-		name  string
-		limit int
-		want  int
+		name   string
+		limit  int
+		offset int
+		want   Page
 	}{
-		{name: "default", limit: 0, want: DefaultSearchLimit},
-		{name: "negative uses default in mail package", limit: -1, want: DefaultSearchLimit},
-		{name: "within cap", limit: 10, want: 10},
-		{name: "hard cap", limit: MaxSearchLimit + 1, want: MaxSearchLimit},
+		{name: "default", limit: 0, want: Page{Limit: DefaultSearchLimit}},
+		{name: "within cap", limit: 10, offset: 2, want: Page{Limit: 10, Offset: 2}},
+		{name: "hard cap", limit: MaxSearchLimit + 1, want: Page{Limit: MaxSearchLimit}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, normalizeLimit(tt.limit, DefaultSearchLimit, MaxSearchLimit))
+			page, err := NormalizePage(tt.limit, tt.offset, DefaultSearchLimit, MaxSearchLimit)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, page)
 		})
 	}
+
+	_, err := NormalizePage(-1, 0, DefaultSearchLimit, MaxSearchLimit)
+	require.EqualError(t, err, "limit must be >= 0")
+	_, err = NormalizePage(1, -1, DefaultSearchLimit, MaxSearchLimit)
+	require.EqualError(t, err, "offset must be >= 0")
 }
 
-func TestNormalizeOffset(t *testing.T) {
-	assert.Equal(t, 0, normalizeOffset(-10))
-	assert.Equal(t, 0, normalizeOffset(0))
-	assert.Equal(t, 12, normalizeOffset(12))
+func TestNormalizeCriteriaAppliesMailOwnedDefaults(t *testing.T) {
+	criteria, err := NormalizeCountCriteria(SearchCriteria{Body: " invoice "}, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "invoice", criteria.Body)
+	require.NotNil(t, criteria.Since)
+
+	criteria, err = NormalizeSearchCriteria(SearchCriteria{Subject: " receipt "}, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "receipt", criteria.Subject)
+	require.NotNil(t, criteria.Since)
+
+	criteria, err = NormalizeCountCriteria(SearchCriteria{From: " apple "}, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "apple", criteria.From)
+	assert.Nil(t, criteria.Since)
 }
 
 func TestBuildSearchCriteria(t *testing.T) {
@@ -176,4 +207,10 @@ func TestStripHTML(t *testing.T) {
 	input := `<html><head><style>.hidden{}</style><script>alert("x")</script></head><body><p>Hello&nbsp;<b>world</b></p><p>Again</p></body></html>`
 
 	assert.Equal(t, "Hello world Again", stripHTML(input))
+}
+
+func TestStripHTMLHandlesCommentsAndNestedElements(t *testing.T) {
+	input := `<div>Hello<!-- ignored --><span>nested <em>mail</em></span><style>body{display:none}</style><script>secret()</script></div>`
+
+	assert.Equal(t, "Hello nested mail", stripHTML(input))
 }

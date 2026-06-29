@@ -10,14 +10,19 @@ import (
 
 // CountMessages counts messages matching server-side filters without fetching bodies.
 func (c *Client) CountMessages(ctx context.Context, mailbox string, criteria SearchCriteria) (*CountResult, error) {
-	if mailbox == "" {
-		mailbox = DefaultMailbox
+	mailbox, err := NormalizeMailbox(mailbox)
+	if err != nil {
+		return nil, err
+	}
+	criteria, err = NormalizeCountCriteria(criteria, 0)
+	if err != nil {
+		return nil, err
 	}
 
 	result := &CountResult{Mailbox: mailbox}
-	err := c.withClient(ctx, func(client *imapclient.Client) error {
-		if _, err := client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
-			return fmt.Errorf("imap select %q: %w", mailbox, err)
+	err = c.withClient(ctx, func(client *imapclient.Client) error {
+		if _, err := selectReadOnly(client, mailbox); err != nil {
+			return err
 		}
 
 		searchData, err := client.UIDSearch(buildSearchCriteria(criteria), countSearchOptions()).Wait()
@@ -36,16 +41,23 @@ func (c *Client) CountMessages(ctx context.Context, mailbox string, criteria Sea
 
 // SearchMessages returns a bounded page of envelopes matching server-side filters.
 func (c *Client) SearchMessages(ctx context.Context, mailbox string, criteria SearchCriteria, limit, offset int) (*SearchResult, error) {
-	if mailbox == "" {
-		mailbox = DefaultMailbox
+	mailbox, err := NormalizeMailbox(mailbox)
+	if err != nil {
+		return nil, err
 	}
-	limit = normalizeLimit(limit, DefaultSearchLimit, MaxSearchLimit)
-	offset = normalizeOffset(offset)
+	page, err := NormalizePage(limit, offset, DefaultSearchLimit, MaxSearchLimit)
+	if err != nil {
+		return nil, err
+	}
+	criteria, err = NormalizeSearchCriteria(criteria, 0)
+	if err != nil {
+		return nil, err
+	}
 
-	result := &SearchResult{Mailbox: mailbox, Limit: limit, Offset: offset}
-	err := c.withClient(ctx, func(client *imapclient.Client) error {
-		if _, err := client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait(); err != nil {
-			return fmt.Errorf("imap select %q: %w", mailbox, err)
+	result := &SearchResult{Mailbox: mailbox, Limit: page.Limit, Offset: page.Offset}
+	err = c.withClient(ctx, func(client *imapclient.Client) error {
+		if _, err := selectReadOnly(client, mailbox); err != nil {
+			return err
 		}
 
 		search := buildSearchCriteria(criteria)
@@ -55,7 +67,7 @@ func (c *Client) SearchMessages(ctx context.Context, mailbox string, criteria Se
 		}
 
 		result.Total = int(countData.Count)
-		if countData.Count == 0 || offset >= int(countData.Count) {
+		if countData.Count == 0 || page.Offset >= int(countData.Count) {
 			result.Messages = []Envelope{}
 			return nil
 		}
@@ -69,13 +81,13 @@ func (c *Client) SearchMessages(ctx context.Context, mailbox string, criteria Se
 		}
 
 		uids := searchData.AllUIDs()
-		if len(uids) == 0 || offset >= len(uids) {
+		if len(uids) == 0 || page.Offset >= len(uids) {
 			result.Messages = []Envelope{}
 			return nil
 		}
 
-		end := len(uids) - offset
-		start := end - limit
+		end := len(uids) - page.Offset
+		start := end - page.Limit
 		if start < 0 {
 			start = 0
 		}

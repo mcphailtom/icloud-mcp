@@ -27,9 +27,12 @@ jobs:
       - name: download dependencies
         run: go mod download
 
-      - name: check formatting
+      - name: install goimports
+        run: go install golang.org/x/tools/cmd/goimports
+
+      - name: check formatting and imports
         run: |
-          files=$(gofmt -l $(find cmd internal -name '*.go' -print))
+          files=$(goimports -l .)
           if [ -n "$files" ]; then
             echo "$files"
             exit 1

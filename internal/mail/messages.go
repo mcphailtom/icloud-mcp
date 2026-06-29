@@ -11,29 +11,32 @@ import (
 
 // ListMessages returns a bounded page of envelopes newest first.
 func (c *Client) ListMessages(ctx context.Context, mailbox string, limit, offset int) (*MessageList, error) {
-	if mailbox == "" {
-		mailbox = DefaultMailbox
+	mailbox, err := NormalizeMailbox(mailbox)
+	if err != nil {
+		return nil, err
 	}
-	limit = normalizeLimit(limit, DefaultListLimit, MaxListLimit)
-	offset = normalizeOffset(offset)
+	page, err := NormalizePage(limit, offset, DefaultListLimit, MaxListLimit)
+	if err != nil {
+		return nil, err
+	}
 
-	result := &MessageList{Mailbox: mailbox, Limit: limit, Offset: offset}
-	err := c.withClient(ctx, func(client *imapclient.Client) error {
-		selected, err := client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait()
+	result := &MessageList{Mailbox: mailbox, Limit: page.Limit, Offset: page.Offset}
+	err = c.withClient(ctx, func(client *imapclient.Client) error {
+		selected, err := selectReadOnly(client, mailbox)
 		if err != nil {
-			return fmt.Errorf("imap select %q: %w", mailbox, err)
+			return err
 		}
 
 		result.Total = selected.NumMessages
-		if selected.NumMessages == 0 || uint32(offset) >= selected.NumMessages {
+		if selected.NumMessages == 0 || uint32(page.Offset) >= selected.NumMessages {
 			result.Messages = []Envelope{}
 			return nil
 		}
 
-		end := selected.NumMessages - uint32(offset)
+		end := selected.NumMessages - uint32(page.Offset)
 		start := uint32(1)
-		if end > uint32(limit) {
-			start = end - uint32(limit) + 1
+		if end > uint32(page.Limit) {
+			start = end - uint32(page.Limit) + 1
 		}
 
 		seqSet := imap.SeqSet{}
@@ -91,23 +94,6 @@ func envelopeFromBuffer(buffer *imapclient.FetchMessageBuffer) Envelope {
 		envelope.Date = buffer.InternalDate
 	}
 	return envelope
-}
-
-func normalizeLimit(limit, defaultLimit, maxLimit int) int {
-	if limit <= 0 {
-		return defaultLimit
-	}
-	if limit > maxLimit {
-		return maxLimit
-	}
-	return limit
-}
-
-func normalizeOffset(offset int) int {
-	if offset < 0 {
-		return 0
-	}
-	return offset
 }
 
 func reverseEnvelopes(messages []Envelope) {

@@ -47,11 +47,6 @@ func (c *Client) Close() error {
 	return c.closeLocked()
 }
 
-// Account returns the configured account email address.
-func (c *Client) Account() string {
-	return c.email
-}
-
 func (c *Client) withClient(ctx context.Context, fn func(*imapclient.Client) error) error {
 	ctx, cancel := c.operationContext(ctx)
 	defer cancel()
@@ -94,7 +89,7 @@ func (c *Client) ensureConnectedLocked(ctx context.Context) error {
 	}
 
 	client := imapclient.New(conn, nil)
-	if err := c.waitCommand(ctx, client, client.Login(c.email, c.password)); err != nil {
+	if err := c.runWithTimeout(ctx, client, client.Login(c.email, c.password).Wait); err != nil {
 		closeClientAsync(client)
 		return fmt.Errorf("imap login: %w", err)
 	}
@@ -125,25 +120,16 @@ func (c *Client) dialTLS(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-func (c *Client) waitCommand(ctx context.Context, client *imapclient.Client, cmd *imapclient.Command) error {
-	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
-
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		closeClientAsync(client)
-		return ctx.Err()
-	}
+func (c *Client) runLocked(ctx context.Context, client *imapclient.Client, fn func(*imapclient.Client) error) error {
+	return c.runWithTimeout(ctx, client, func() error {
+		return fn(client)
+	})
 }
 
-func (c *Client) runLocked(ctx context.Context, client *imapclient.Client, fn func(*imapclient.Client) error) error {
+func (c *Client) runWithTimeout(ctx context.Context, client *imapclient.Client, fn func() error) error {
 	done := make(chan error, 1)
 	go func() {
-		done <- fn(client)
+		done <- fn()
 	}()
 
 	select {
