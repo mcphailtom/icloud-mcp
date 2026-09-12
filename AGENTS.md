@@ -70,7 +70,7 @@ return server.Run(ctx, &mcp.StdioTransport{})
 
 * Table-driven tests when more than one case exists.
 * Prefer testify/suite, testify/assert, testify/require for test suites.
-* Doc comments on exported and unexported types, functions, methods. One concise sentence.
+* Write concise contract comments on exported types, functions, and methods; comment on private declarations only to explain non-obvious ownership or invariants.
 * Inline comments within function bodies default to none — idiomatic, self-documenting code.
 * Remove dead code rather than commenting it out.
 * Error messages: lowercase, no punctuation, wrap with context (`fmt.Errorf("imap connect: %w", err)`).

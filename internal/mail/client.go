@@ -40,13 +40,20 @@ func New(email, password string) *Client {
 	}
 }
 
-// Close immediately closes the IMAP connection if one has been opened.
+// Close takes the mutex, detaches the retained connection, and closes it synchronously.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.closeLocked()
+
+	client := c.client
+	if client == nil {
+		return nil
+	}
+	c.detachClientLocked(client)
+	return client.Close()
 }
 
+// withClient serializes use of a captured connection, though fn may outlive the request.
 func (c *Client) withClient(ctx context.Context, fn func(*imapclient.Client) error) error {
 	ctx, cancel := c.operationContext(ctx)
 	defer cancel()
@@ -63,7 +70,9 @@ func (c *Client) withClient(ctx context.Context, fn func(*imapclient.Client) err
 	}
 
 	client := c.client
-	return c.runLocked(ctx, client, fn)
+	return c.runWithTimeout(ctx, client, func() error {
+		return fn(client)
+	})
 }
 
 func (c *Client) operationContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -120,12 +129,7 @@ func (c *Client) dialTLS(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-func (c *Client) runLocked(ctx context.Context, client *imapclient.Client, fn func(*imapclient.Client) error) error {
-	return c.runWithTimeout(ctx, client, func() error {
-		return fn(client)
-	})
-}
-
+// runWithTimeout requires c.mu to be held and may return on cancellation before fn finishes.
 func (c *Client) runWithTimeout(ctx context.Context, client *imapclient.Client, fn func() error) error {
 	done := make(chan error, 1)
 	go func() {
@@ -142,22 +146,11 @@ func (c *Client) runWithTimeout(ctx context.Context, client *imapclient.Client, 
 	}
 }
 
-func (c *Client) closeLocked() error {
-	return c.closeClientLocked(c.client)
-}
-
+// detachClientLocked requires c.mu to be held and clears only the matching retained connection.
 func (c *Client) detachClientLocked(client *imapclient.Client) {
 	if client != nil && c.client == client {
 		c.client = nil
 	}
-}
-
-func (c *Client) closeClientLocked(client *imapclient.Client) error {
-	if client == nil {
-		return nil
-	}
-	c.detachClientLocked(client)
-	return client.Close()
 }
 
 func closeClientAsync(client *imapclient.Client) {

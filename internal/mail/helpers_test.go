@@ -8,7 +8,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
-	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -105,7 +104,7 @@ func TestAllSearchOptionsRequestsUIDs(t *testing.T) {
 	assert.True(t, options.ReturnAll)
 }
 
-func TestRunLockedReturnsOnContextCancellation(t *testing.T) {
+func TestRunWithTimeoutReturnsOnContextCancellation(t *testing.T) {
 	client := &Client{}
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -114,7 +113,7 @@ func TestRunLockedReturnsOnContextCancellation(t *testing.T) {
 
 	client.mu.Lock()
 	start := time.Now()
-	err := client.runLocked(ctx, nil, func(_ *imapclient.Client) error {
+	err := client.runWithTimeout(ctx, nil, func() error {
 		close(started)
 		<-release
 		return nil
