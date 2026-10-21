@@ -4,7 +4,7 @@ This file provides guidance to AI coding agents when working with code in this r
 
 ## Project Overview
 
-`icloud-mcp` is a personal MCP server for iCloud Mail (IMAP/SMTP) and Calendar (CalDAV). It connects to Apple's servers using an app-specific password, exposes tools over stdio, and never stores credentials or message data beyond the session.
+`icloud-mcp` is currently a read-only MCP server for one iCloud Mail account over IMAP. It exposes six bounded tools over stdio, authenticates with an app-specific password, and keeps credentials and message data in process memory only. SMTP, message writes/organization, Calendar, Contacts, and attachment download are not implemented.
 
 ## Build and Development Commands
 
@@ -14,39 +14,64 @@ Requires Go 1.25+.
 go build ./cmd/icloud-mcp      # build the binary
 go install ./cmd/icloud-mcp    # install to $GOPATH/bin
 go test ./...                  # run all tests
+go test -race ./...            # run tests with the race detector
 go vet ./...                   # static analysis
 goimports -w .                 # format + fix imports (run before every commit)
+make lint                      # vet + fail on goimports drift
 ```
 
 ## Architecture
 
+### Runtime Flow
+
+```text
+MCP client
+  → command startup and credential loading
+  → internal/mcp protocol adapter
+  → internal/mail policy and serialized IMAP client
+  → iCloud Mail
+  → bounded result back to the MCP client
+```
+
 ### Entry Points
 
-- `cmd/icloud-mcp/main.go` — thin entry point, calls `cmd.Execute()`
-- `cmd/icloud-mcp/cmd/` — CLI logic: root command, `serve` subcommand (starts MCP stdio server)
+- `cmd/icloud-mcp/main.go` — thin executable entry point that calls `cmd.Execute()`
+- `cmd/icloud-mcp/cmd/` — signal-aware Cobra command tree, credential loading, dependency composition, and stdio server run
 
 ### Core Packages
 
-- `internal/mail/` — current IMAP read/triage client (connect, list, count, search, read); SMTP/drafts and organization tools are planned
-- `internal/calendar/` — planned CalDAV client (list calendars, query events, CRUD)
-- `internal/mcp/` — MCP server setup, typed tool registration, request routing
+- `internal/mcp/` — typed tool schemas, protocol input/output adaptation, registration, and the `MailService` replacement seam used by handler tests
+- `internal/mail/` — canonical owner of mail defaults and limits, domain result types, the lazy serialized IMAP connection, read-only operations, and MIME/body processing
+- `tools/` — module pin for build-time tools such as `goimports`
 
-### External Dependencies
+No Calendar, SMTP, organization, or persistence package exists. Do not introduce a future package, dependency, state model, or connection policy until its behavior and code shape are approved.
 
-- `github.com/modelcontextprotocol/go-sdk/mcp` — MCP server SDK (stdio transport)
+### Dependency Direction
+
+Command code composes the process and concrete client. `internal/mcp` may depend on `internal/mail`; `internal/mail` must not depend on MCP or command code. Mail-specific policy belongs in `internal/mail`, not in tool handlers.
+
+### Current Dependencies
+
+Runtime:
+
+- `github.com/modelcontextprotocol/go-sdk/mcp` — typed MCP tools and stdio transport
 - `github.com/emersion/go-imap/v2` — IMAP client
-- `github.com/emersion/go-sasl` — SASL authentication
-- `github.com/emersion/go-smtp` — SMTP client
-- `github.com/emersion/go-webdav` — CalDAV client
 - `github.com/spf13/cobra` — CLI framework
+- `golang.org/x/net` — HTML parsing and character-set conversion
+
+Development:
+
+- `github.com/stretchr/testify` — test assertions
+- `golang.org/x/tools/cmd/goimports` — formatting and import management
 
 ## CLI Structure Pattern
 
 1. **`main.go`** is a thin entry point that calls `cmd.Execute()`.
 2. **`cmd/` package** exports `Execute()` and constructs the root command with `serve` as the primary subcommand.
-3. **`serve` subcommand** reads credentials from env vars, creates the MCP server, registers tools, and runs on stdio transport.
-4. **Signal handling**: root command context carries `signal.NotifyContext` for clean shutdown.
-5. **Credential loading**: `ICLOUD_EMAIL` and `ICLOUD_APP_PASSWORD` from environment. Fail immediately if missing.
+3. **`serve` subcommand** reads credentials, creates the lazy mail client, registers the MCP tools, and runs the stdio transport.
+4. **Credential loading**: require `ICLOUD_EMAIL` and `ICLOUD_APP_PASSWORD`; fail before server availability when either is missing.
+5. **Connection timing**: constructing `mail.Client` performs no network work; the first mail tool call opens and authenticates the IMAP connection.
+6. **Signal handling**: the root context uses `signal.NotifyContext`; SDK shutdown rejects new calls and waits for in-flight handlers before the deferred mail-client close runs.
 
 ## MCP Tool Pattern
 
@@ -61,6 +86,7 @@ server := mcp.NewServer(&mcp.Implementation{
 mcp.AddTool(server, &mcp.Tool{
     Name:        "mail_list",
     Description: "List compact message envelopes newest first with bounded pagination.",
+    Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 }, handleMailList)
 
 return server.Run(ctx, &mcp.StdioTransport{})
@@ -74,14 +100,17 @@ return server.Run(ctx, &mcp.StdioTransport{})
 * Inline comments within function bodies default to none — idiomatic, self-documenting code.
 * Remove dead code rather than commenting it out.
 * Error messages: lowercase, no punctuation, wrap with context (`fmt.Errorf("imap connect: %w", err)`).
-* Use `context.Context` for all network operations (IMAP, SMTP, CalDAV).
+* Use `context.Context` for all network operations.
 * Prefer returning errors over panicking.
 
 ## Key Design Decisions
 
-- **Separate mail and calendar packages** — `internal/mail/` and planned `internal/calendar/` are independent. Either can be disabled if only one service is needed.
-- **Connection lifecycle** — IMAP connection opened on first tool call, kept alive for the session, and accessed serially. CalDAV is planned as stateless HTTP. SMTP is planned to connect per send.
-- **No credential storage** — env vars only. Never written to disk.
-- **Draft-first writes** — draft tools should precede any direct SMTP send tool, and direct send should be gated by config and explicit user approval.
-- **Calendar later** — ICS generation and recurring event handling are future work, not part of the current Phase 1 implementation.
-- **Message body extraction** — prefer `text/plain` part. Fall back to cleaned `text/html`, cap fetched/output body bytes, and return only allowlisted headers.
+- **Read-only current surface** — every registered tool is annotated read-only, every selected mailbox uses IMAP read-only mode, and no current operation writes remote state.
+- **Canonical mail policy** — mailbox defaults, page caps, recent-window behavior, the 1,000-match search ceiling, and body/header limits belong to `internal/mail`.
+- **Connection lifecycle** — open the IMAP connection on the first tool call, retain one healthy client, and serialize connection establishment and commands behind one mutex.
+- **Cancellation boundary** — MCP request cancellation is best-effort; every mail operation also receives a 60-second local timeout. The context branch detaches and asynchronously closes the active client, but callback completion can race that cleanup.
+- **No persistence** — credentials, connection state, and mail data live in process memory only. No database, cache, queue, manifest, or configuration file exists.
+- **Bounded reads** — list/search pages default to 25 and cap at 100; search refuses more than 1,000 matches; message reads cap fetched body bytes, returned text, and header values.
+- **Message body extraction** — prefer a non-attachment `text/plain` part, fall back to cleaned `text/html`, and return explicit truncation metadata.
+- **Test seam and limitation** — MCP handlers depend on `MailService` and use a mock in tests. Mail helpers are unit-tested, but there is no fake-IMAP suite, command-package coverage, or credentialed live smoke test.
+- **Future capabilities are undecided** — writes, SMTP, organization, bulk workflows, Calendar, and Contacts are candidates rather than current architecture. Agree behavior, ownership, state, failure semantics, dependencies, and validation before implementation.
