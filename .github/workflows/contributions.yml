@@ -1,0 +1,34 @@
+name: Contribution approval
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited, synchronize]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: write
+
+concurrency:
+  group: contribution-approval-${{ github.event.number }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'mcphailtom/icloud-mcp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # Only the trusted policy at the workflow revision, never the contributor's branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: /.github/scripts/contribution-policy.cjs
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const check = require('./.github/scripts/contribution-policy.cjs')
+            await check({ github, context, core })

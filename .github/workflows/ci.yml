@@ -38,6 +38,9 @@ jobs:
       - name: test
         run: make test
 
+      - name: test contribution policy offline
+        run: node --test .github/scripts/contribution-policy.test.cjs
+
       - name: race test
         run: go test -race ./...
 

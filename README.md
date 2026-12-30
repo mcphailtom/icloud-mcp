@@ -6,6 +6,10 @@ A read-only [Model Context Protocol](https://modelcontextprotocol.io/) server fo
 
 This project is not affiliated with or endorsed by Apple.
 
+## Contributing
+
+**Start with an [issue](https://github.com/mcphailtom/icloud-mcp/issues), not a pull request.** Wait for the repository owner to assign it to you and add `approved-for-pr` before starting work. External PRs without a linked, pre-approved issue are automatically closed. See [CONTRIBUTING.md](CONTRIBUTING.md) for the required format and how to report a problem without sharing private mail.
+
 ## Status
 
 Implemented now:
@@ -138,7 +142,7 @@ During development:
 
 ## Possible future work
 
-These are candidates, not a committed order or implementation contract. Each needs a separate behavior, safety, ownership, failure, and validation decision.
+These are ideas, not approved contributions. Discuss the scope in an issue first.
 
 - credentialed read-only smoke testing
 - attachment metadata and unsubscribe discovery without payload download or action execution
