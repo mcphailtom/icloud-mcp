@@ -47,7 +47,7 @@ I wanted a small Go MCP server that I can audit end-to-end before letting an age
 
 ## Requirements
 
-- Go 1.25+
+- Go 1.26+
 - iCloud account with Mail enabled
 - iCloud app-specific password
 - MCP client that can run stdio servers
@@ -182,11 +182,13 @@ Development:
 Before committing Go changes:
 
 ```bash
-goimports -w .
+make fmt
 make lint
 go test ./...
 go test -race ./...
 go build ./cmd/icloud-mcp
 ```
 
-`make lint` runs `go vet` and fails when `goimports -l .` reports files. The CI workflow checks formatting/imports, tests, vet, and build on pushes and pull requests; race tests currently run locally rather than in CI.
+`make fmt` and `make lint` use the version of `goimports` pinned in `go.mod`; no separate installation is needed. `make lint` runs `go vet` and fails if the formatter reports changes or cannot run.
+
+On every push and on pull requests targeting `main`, CI runs lint, tests, race tests, and the build on Go 1.26 and 1.27.

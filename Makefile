@@ -13,14 +13,14 @@ vet:
 	go vet ./...
 
 lint: vet
-	@files=$$(goimports -l .); \
+	@files=$$(go tool goimports -l .) || exit $$?; \
 	if [ -n "$$files" ]; then \
-		echo "$$files"; \
+		printf '%s\n' "$$files"; \
 		exit 1; \
 	fi
 
 fmt:
-	goimports -w .
+	go tool goimports -w .
 
 check: fmt vet test
 

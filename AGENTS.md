@@ -8,7 +8,7 @@ This file provides guidance to AI coding agents when working with code in this r
 
 ## Build and Development Commands
 
-Requires Go 1.25+.
+Requires Go 1.26+.
 
 ```bash
 go build ./cmd/icloud-mcp      # build the binary
@@ -16,8 +16,8 @@ go install ./cmd/icloud-mcp    # install to $GOPATH/bin
 go test ./...                  # run all tests
 go test -race ./...            # run tests with the race detector
 go vet ./...                   # static analysis
-goimports -w .                 # format + fix imports (run before every commit)
-make lint                      # vet + fail on goimports drift
+make fmt                       # format + fix imports with the pinned goimports before committing
+make lint                      # vet + fail on goimports errors or drift
 ```
 
 ## Architecture
@@ -42,7 +42,6 @@ MCP client
 
 - `internal/mcp/` — typed tool schemas, protocol input/output adaptation, registration, and the `MailService` replacement seam used by handler tests
 - `internal/mail/` — canonical owner of mail defaults and limits, domain result types, the lazy serialized IMAP connection, read-only operations, and MIME/body processing
-- `tools/` — module pin for build-time tools such as `goimports`
 
 No Calendar, SMTP, organization, or persistence package exists. Do not introduce a future package, dependency, state model, or connection policy until its behavior and code shape are approved.
 
@@ -62,7 +61,7 @@ Runtime:
 Development:
 
 - `github.com/stretchr/testify` — test assertions
-- `golang.org/x/tools/cmd/goimports` — formatting and import management
+- `golang.org/x/tools/cmd/goimports` — declared as a tool in `go.mod`; use `go tool goimports` rather than a global installation
 
 ## CLI Structure Pattern
 
