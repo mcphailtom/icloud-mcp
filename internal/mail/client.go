@@ -22,20 +22,22 @@ type Client struct {
 	slot             chan struct{}
 	email            string
 	password         string
-	address          string
-	dialTimeout      time.Duration
+	dial             func(context.Context) (net.Conn, error)
 	operationTimeout time.Duration
 	client           *imapclient.Client
 }
 
 // New creates a lazy iCloud IMAP client without opening a network connection.
 func New(email, password string) *Client {
+	return newClient(email, password, dialTLS)
+}
+
+func newClient(email, password string, dial func(context.Context) (net.Conn, error)) *Client {
 	return &Client{
 		slot:             make(chan struct{}, 1),
 		email:            email,
 		password:         password,
-		address:          defaultIMAPAddress,
-		dialTimeout:      defaultDialTimeout,
+		dial:             dial,
 		operationTimeout: defaultOperationTimeout,
 	}
 }
@@ -95,7 +97,7 @@ func (c *Client) ensureConnectedLocked(ctx context.Context) error {
 		}
 	}
 
-	conn, err := c.dialTLS(ctx)
+	conn, err := c.dial(ctx)
 	if err != nil {
 		return fmt.Errorf("imap connect: %w", err)
 	}
@@ -110,14 +112,14 @@ func (c *Client) ensureConnectedLocked(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) dialTLS(ctx context.Context) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: c.dialTimeout}
-	raw, err := dialer.DialContext(ctx, "tcp", c.address)
+func dialTLS(ctx context.Context) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: defaultDialTimeout}
+	raw, err := dialer.DialContext(ctx, "tcp", defaultIMAPAddress)
 	if err != nil {
 		return nil, err
 	}
 
-	host, _, err := net.SplitHostPort(c.address)
+	host, _, err := net.SplitHostPort(defaultIMAPAddress)
 	if err != nil {
 		_ = raw.Close()
 		return nil, err

@@ -2,9 +2,7 @@
 
 [![CI](https://github.com/mcphailtom/icloud-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/mcphailtom/icloud-mcp/actions/workflows/ci.yml)
 
-A personal, read-only MCP server for iCloud Mail, written in Go and exposed over stdio.
-
-The current implementation deliberately does one thing: it provides six bounded Mail tools over IMAP. It has no SMTP, message-organization, bulk-cleanup, Calendar, or Contacts capability.
+A read-only [Model Context Protocol](https://modelcontextprotocol.io/) server for one iCloud Mail account. It runs locally over stdio and uses IMAP to list, count, search and read mail. It cannot send, move, mark or delete messages.
 
 This project is not affiliated with or endorsed by Apple.
 
@@ -14,11 +12,11 @@ Implemented now:
 
 - lazy iCloud Mail IMAP connection using an app-specific password
 - read-only tools for status, mailbox discovery, counting, listing, search, and one-message reading
-- bounded pages, search materialization, body fetches, body output, and returned header values
+- limits on page size, search matches, body fetches, returned text and values in the `headers` map
 - environment-only credential loading
 - no credential or message persistence by the server
 
-Local formatting, tests, race tests, vet, and build checks pass. A credentialed smoke test against live iCloud servers has not yet been run, so live interoperability remains unverified.
+The tests exercise all six mail operations against a local IMAP server with synthetic messages. No iCloud credentials are needed. They verify that unread messages stay unread, a healthy connection is reused, and the next request opens a fresh connection after a failed login, an observed disconnect or cancellation of a pending command.
 
 Not implemented:
 
@@ -41,7 +39,7 @@ I wanted a small Go MCP server that I can audit end-to-end before letting an age
 - List and search pages default to 25 messages and are capped at 100.
 - Search defaults to the last 30 days, counts first, and refuses to materialize more than 1,000 matching message identifiers.
 - Message bodies are fetched only through an explicit `mail_read` call for one UID.
-- `mail_read` requests at most 256 KiB of encoded body data, returns at most 128 KiB of decoded text, and caps each returned header value at 4 KiB.
+- `mail_read` requests at most 256 KiB of encoded body data and returns at most 128 KiB of decoded text. Each value in its `headers` map is capped at 4 KiB. That cap does not apply to separate envelope fields such as `subject` or `to`.
 - List and search return compact envelopes rather than message bodies.
 - Results are returned to the connected MCP client; any retention by that client is outside this server’s boundary.
 
@@ -130,12 +128,12 @@ During development:
 
 ## Current limitations
 
-- The live iCloud path has not been credential-smoke-tested.
+- The local IMAP tests do not exercise the production TLS connection or live iCloud interoperability.
 - One account and one IMAP operation are supported at a time.
-- Client cancellation reaches a running handler through a best-effort MCP cancellation notification; every mail operation also has a local 60-second timeout.
+- The 60-second operation timeout includes time spent waiting for the connection. MCP cancellation notifications are best-effort. A request can fail if the server disconnects before the client detects it; failed commands are not replayed.
 - Mailbox counts are requested sequentially and may be absent for individual mailboxes that reject a status request.
 - Search count and identifier retrieval are separate remote operations, so a changing mailbox can make the total and returned page differ.
-- There is no fake-IMAP integration suite or command-package test coverage.
+- The command packages have no automated tests.
 - `github.com/emersion/go-imap/v2` is currently a beta dependency.
 
 ## Possible future work
