@@ -190,3 +190,7 @@ go build ./cmd/icloud-mcp
 `make fmt` and `make lint` use the version of `goimports` pinned in `go.mod`; no separate installation is needed. `make lint` runs `go vet` and fails if the formatter reports changes or cannot run.
 
 On every push and on pull requests targeting `main`, CI runs lint, tests, race tests, and the build on Go 1.26 and 1.27.
+
+## License
+
+This project is available under the [MIT License](LICENSE). Dependencies retain their own licenses.
