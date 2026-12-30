@@ -28,19 +28,14 @@ func (c *Client) ListMessages(ctx context.Context, mailbox string, limit, offset
 		}
 
 		result.Total = selected.NumMessages
-		if selected.NumMessages == 0 || uint32(page.Offset) >= selected.NumMessages {
+		start, end := page.bounds(result.Total)
+		if start == end {
 			result.Messages = []Envelope{}
 			return nil
 		}
 
-		end := selected.NumMessages - uint32(page.Offset)
-		start := uint32(1)
-		if end > uint32(page.Limit) {
-			start = end - uint32(page.Limit) + 1
-		}
-
 		seqSet := imap.SeqSet{}
-		seqSet.AddRange(start, end)
+		seqSet.AddRange(start+1, end)
 		messages, err := fetchEnvelopes(client, seqSet)
 		if err != nil {
 			return err

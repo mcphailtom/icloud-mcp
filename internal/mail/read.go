@@ -145,7 +145,7 @@ func preferredReadablePart(structure imap.BodyStructure) (readablePart, bool) {
 	structure.Walk(func(path []int, part imap.BodyStructure) bool {
 		single, ok := part.(*imap.BodyStructureSinglePart)
 		if !ok {
-			return true
+			return !isAttachment(part)
 		}
 
 		candidate, ok := readablePartFromSingle(path, single)
@@ -193,7 +193,7 @@ func readablePartFromSingle(path []int, part *imap.BodyStructureSinglePart) (rea
 	}, true
 }
 
-func isAttachment(part *imap.BodyStructureSinglePart) bool {
+func isAttachment(part imap.BodyStructure) bool {
 	disposition := part.Disposition()
 	return disposition != nil && strings.EqualFold(disposition.Value, "attachment")
 }

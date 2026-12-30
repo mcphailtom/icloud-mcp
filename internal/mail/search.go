@@ -66,13 +66,13 @@ func (c *Client) SearchMessages(ctx context.Context, mailbox string, criteria Se
 			return fmt.Errorf("imap search count: %w", err)
 		}
 
+		if err := checkSearchLimit(uint64(countData.Count)); err != nil {
+			return err
+		}
 		result.Total = int(countData.Count)
-		if countData.Count == 0 || page.Offset >= int(countData.Count) {
+		if page.Offset >= result.Total {
 			result.Messages = []Envelope{}
 			return nil
-		}
-		if countData.Count > MaxSearchMatches {
-			return fmt.Errorf("imap search matched %d messages; narrow the query to %d or fewer", countData.Count, MaxSearchMatches)
 		}
 
 		searchData, err := client.UIDSearch(search, allSearchOptions()).Wait()
@@ -80,22 +80,16 @@ func (c *Client) SearchMessages(ctx context.Context, mailbox string, criteria Se
 			return fmt.Errorf("imap search: %w", err)
 		}
 
-		uids := searchData.AllUIDs()
-		if len(uids) == 0 || page.Offset >= len(uids) {
+		pageUIDs, err := searchPageUIDs(searchData, page)
+		if err != nil {
+			return err
+		}
+		if len(pageUIDs) == 0 {
 			result.Messages = []Envelope{}
 			return nil
 		}
 
-		end := len(uids) - page.Offset
-		start := end - page.Limit
-		if start < 0 {
-			start = 0
-		}
-		pageUIDs := uids[start:end]
-
-		uidSet := imap.UIDSet{}
-		uidSet.AddNum(pageUIDs...)
-		messages, err := fetchEnvelopes(client, uidSet)
+		messages, err := fetchEnvelopes(client, imap.UIDSetNum(pageUIDs...))
 		if err != nil {
 			return err
 		}
@@ -117,6 +111,34 @@ func (c *Client) SearchMessages(ctx context.Context, mailbox string, criteria Se
 		return nil, err
 	}
 	return result, nil
+}
+
+func checkSearchLimit(count uint64) error {
+	if count > MaxSearchMatches {
+		return fmt.Errorf("imap search matched %d messages; narrow the query to %d or fewer", count, MaxSearchMatches)
+	}
+	return nil
+}
+
+func searchPageUIDs(data *imap.SearchData, page Page) ([]imap.UID, error) {
+	// The mailbox can grow between COUNT and ALL. Check the ranges before expanding them.
+	ranges, _ := data.All.(imap.UIDSet)
+	var count uint64
+	for _, r := range ranges {
+		count += uint64(r.Stop-r.Start) + 1
+	}
+	if err := checkSearchLimit(count); err != nil {
+		return nil, err
+	}
+
+	start, end := page.bounds(uint32(count))
+	uids := make([]imap.UID, 0, count)
+	for _, r := range ranges {
+		for i := range r.Stop - r.Start + 1 {
+			uids = append(uids, r.Start+i)
+		}
+	}
+	return uids[start:end], nil
 }
 
 func countSearchOptions() *imap.SearchOptions {

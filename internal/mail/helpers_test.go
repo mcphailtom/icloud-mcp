@@ -2,12 +2,16 @@ package mail
 
 import (
 	"context"
+	"math"
+	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -51,6 +55,29 @@ func TestNormalizePage(t *testing.T) {
 	require.EqualError(t, err, "offset must be >= 0")
 }
 
+func TestPageBounds(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		offset     int64
+		start, end uint32
+	}{
+		{name: "newest", start: 3, end: 5},
+		{name: "last partial page", offset: 4, end: 1},
+		{name: "past last", offset: 5},
+		{name: "does not wrap to newest", offset: 1 << 32},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.offset > math.MaxInt {
+				t.Skip("offset exceeds platform int")
+			}
+			page := Page{Limit: 2, Offset: int(tt.offset)}
+			start, end := page.bounds(5)
+			assert.Equal(t, tt.start, start)
+			assert.Equal(t, tt.end, end)
+		})
+	}
+}
+
 func TestNormalizeCriteriaAppliesMailOwnedDefaults(t *testing.T) {
 	criteria, err := NormalizeCountCriteria(SearchCriteria{Body: " invoice "}, 0)
 	require.NoError(t, err)
@@ -62,10 +89,9 @@ func TestNormalizeCriteriaAppliesMailOwnedDefaults(t *testing.T) {
 	assert.Equal(t, "receipt", criteria.Subject)
 	require.NotNil(t, criteria.Since)
 
-	criteria, err = NormalizeCountCriteria(SearchCriteria{From: " apple "}, 0)
+	criteria, err = NormalizeCountCriteria(SearchCriteria{From: " apple ", Body: " \t", Text: "\n "}, 0)
 	require.NoError(t, err)
-	assert.Equal(t, "apple", criteria.From)
-	assert.Nil(t, criteria.Since)
+	assert.Equal(t, SearchCriteria{From: "apple"}, criteria)
 }
 
 func TestBuildSearchCriteria(t *testing.T) {
@@ -104,26 +130,78 @@ func TestAllSearchOptionsRequestsUIDs(t *testing.T) {
 	assert.True(t, options.ReturnAll)
 }
 
-func TestRunWithTimeoutReturnsOnContextCancellation(t *testing.T) {
-	client := &Client{}
-	started := make(chan struct{})
-	release := make(chan struct{})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer cancel()
+func TestSearchPageUIDs(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		ranges imap.UIDSet
+		offset int
+		want   []imap.UID
+	}{
+		{name: "at limit", ranges: imap.UIDSet{{Start: 1, Stop: MaxSearchMatches}}, want: []imap.UID{MaxSearchMatches - 1, MaxSearchMatches}},
+		{name: "across ranges", ranges: imap.UIDSetNum(3, 4, 8, 9), offset: 1, want: []imap.UID{4, 8}},
+		{name: "page disappeared", ranges: imap.UIDSetNum(3), offset: 1, want: []imap.UID{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := searchPageUIDs(&imap.SearchData{All: tt.ranges}, Page{Limit: 2, Offset: tt.offset})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
 
-	client.mu.Lock()
-	start := time.Now()
-	err := client.runWithTimeout(ctx, nil, func() error {
-		close(started)
-		<-release
-		return nil
+func TestSearchPageUIDsRejectsGrowthAfterCount(t *testing.T) {
+	matches := imap.UIDSet{{Start: 1, Stop: MaxSearchMatches}}
+	matches.AddNum(MaxSearchMatches + 2)
+	uids, err := searchPageUIDs(&imap.SearchData{All: matches}, Page{Limit: 1})
+	require.ErrorContains(t, err, "narrow the query")
+	assert.Nil(t, uids)
+}
+
+func TestQueuedCancellationPreservesConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn, peer := net.Pipe()
+		defer peer.Close()
+		client := New("", "")
+		active := imapclient.New(conn, nil)
+		client.client = active
+		defer client.Close()
+
+		client.slot <- struct{}{}
+		defer func() { <-client.slot }()
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() {
+			synctest.Wait()
+			cancel()
+		}()
+
+		_, err := client.Status(ctx)
+		require.ErrorIs(t, err, context.Canceled)
+		synctest.Wait()
+		assert.Same(t, active, client.client)
+		select {
+		case <-active.Closed():
+			t.Fatal("cancelled waiter closed the active connection")
+		default:
+		}
 	})
-	client.mu.Unlock()
-	close(release)
+}
 
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	<-started
-	assert.Less(t, time.Since(start), 200*time.Millisecond)
+func TestRunWithTimeoutReturnsOnContextCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := New("", "")
+		client.slot <- struct{}{}
+		defer func() { <-client.slot }()
+		release := make(chan struct{})
+		defer close(release)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+
+		err := client.runWithTimeout(ctx, nil, func() error {
+			<-release
+			return nil
+		})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
 }
 
 func TestTruncateBody(t *testing.T) {
@@ -183,6 +261,28 @@ func TestPreferredReadablePartPrefersPlainAndSkipsAttachments(t *testing.T) {
 	assert.Equal(t, "text/plain", part.contentType)
 	assert.Equal(t, []int{3}, part.part)
 	assert.Equal(t, uint32(42), part.size)
+}
+
+func TestPreferredReadablePartSkipsMultipartAttachments(t *testing.T) {
+	attached := &imap.BodyStructureMultiPart{
+		Subtype: "alternative",
+		Extended: &imap.BodyStructureMultiPartExt{
+			Disposition: &imap.BodyStructureDisposition{Value: "Attachment"},
+		},
+		Children: []imap.BodyStructure{&imap.BodyStructureSinglePart{Type: "text", Subtype: "plain"}},
+	}
+	message := &imap.BodyStructureMultiPart{Subtype: "mixed", Children: []imap.BodyStructure{
+		attached,
+		&imap.BodyStructureSinglePart{Type: "text", Subtype: "html"},
+	}}
+
+	part, ok := preferredReadablePart(message)
+	require.True(t, ok)
+	assert.Equal(t, "text/html", part.contentType)
+	assert.Equal(t, []int{2}, part.part)
+
+	_, ok = preferredReadablePart(attached)
+	assert.False(t, ok)
 }
 
 func TestParseHeadersAllowlistAndCap(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
-	"sync"
 	"time"
 
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -18,9 +17,9 @@ const (
 	defaultOperationTimeout = 60 * time.Second
 )
 
-// Client is a lazy, serialized IMAP client for one iCloud account.
+// Client serializes IMAP operations for one account. Construct it with New.
 type Client struct {
-	mu               sync.Mutex
+	slot             chan struct{}
 	email            string
 	password         string
 	address          string
@@ -32,6 +31,7 @@ type Client struct {
 // New creates a lazy iCloud IMAP client without opening a network connection.
 func New(email, password string) *Client {
 	return &Client{
+		slot:             make(chan struct{}, 1),
 		email:            email,
 		password:         password,
 		address:          defaultIMAPAddress,
@@ -40,10 +40,10 @@ func New(email, password string) *Client {
 	}
 }
 
-// Close takes the mutex, detaches the retained connection, and closes it synchronously.
+// Close waits for the current operation and closes the retained connection synchronously.
 func (c *Client) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.slot <- struct{}{}
+	defer func() { <-c.slot }()
 
 	client := c.client
 	if client == nil {
@@ -58,13 +58,16 @@ func (c *Client) withClient(ctx context.Context, fn func(*imapclient.Client) err
 	ctx, cancel := c.operationContext(ctx)
 	defer cancel()
 
+	select {
+	case c.slot <- struct{}{}:
+		defer func() { <-c.slot }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	// Cancellation and the slot can become ready together.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	if err := c.ensureConnectedLocked(ctx); err != nil {
 		return err
 	}
@@ -129,7 +132,7 @@ func (c *Client) dialTLS(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-// runWithTimeout requires c.mu to be held and may return on cancellation before fn finishes.
+// The caller holds the slot, but cancellation can return before fn finishes.
 func (c *Client) runWithTimeout(ctx context.Context, client *imapclient.Client, fn func() error) error {
 	done := make(chan error, 1)
 	go func() {
@@ -146,7 +149,7 @@ func (c *Client) runWithTimeout(ctx context.Context, client *imapclient.Client, 
 	}
 }
 
-// detachClientLocked requires c.mu to be held and clears only the matching retained connection.
+// Only the slot holder can detach the matching retained connection.
 func (c *Client) detachClientLocked(client *imapclient.Client) {
 	if client != nil && c.client == client {
 		c.client = nil

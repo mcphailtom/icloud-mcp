@@ -106,8 +106,8 @@ return server.Run(ctx, &mcp.StdioTransport{})
 
 - **Read-only current surface** — every registered tool is annotated read-only, every selected mailbox uses IMAP read-only mode, and no current operation writes remote state.
 - **Canonical mail policy** — mailbox defaults, page caps, recent-window behavior, the 1,000-match search ceiling, and body/header limits belong to `internal/mail`.
-- **Connection lifecycle** — open the IMAP connection on the first tool call, retain one healthy client, and serialize connection establishment and commands behind one mutex.
-- **Cancellation boundary** — MCP request cancellation is best-effort; every mail operation also receives a 60-second local timeout. The context branch detaches and asynchronously closes the active client, but callback completion can race that cleanup.
+- **Connection lifecycle** — open the IMAP connection on the first tool call, retain one healthy client, and serialize connection establishment, commands, and shutdown with a single-slot channel.
+- **Cancellation boundary** — MCP request cancellation is best-effort; the 60-second local timeout includes waiting for the slot. Cancelled waiters leave the connection alone. During a command, the context branch detaches and asynchronously closes the active client, but callback completion can race that cleanup.
 - **No persistence** — credentials, connection state, and mail data live in process memory only. No database, cache, queue, manifest, or configuration file exists.
 - **Bounded reads** — list/search pages default to 25 and cap at 100; search refuses more than 1,000 matches; message reads cap fetched body bytes, returned text, and header values.
 - **Message body extraction** — prefer a non-attachment `text/plain` part, fall back to cleaned `text/html`, and return explicit truncation metadata.
