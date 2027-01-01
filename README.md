@@ -15,12 +15,12 @@ This project is not affiliated with or endorsed by Apple.
 Implemented now:
 
 - lazy iCloud Mail IMAP connection using an app-specific password
-- read-only tools for status, mailbox discovery, counting, listing, search, and one-message reading
-- limits on page size, search matches, body fetches, returned text and values in the `headers` map
+- read-only tools for status, mailbox discovery, counting, listing, search, reading one message and inspecting its attachments
+- limits on page size, search matches, attachment metadata, body fetches, returned text and values in the `headers` map
 - environment-only credential loading
 - no credential or message persistence by the server
 
-The tests exercise all six mail operations against a local IMAP server with synthetic messages. No iCloud credentials are needed. They verify that unread messages stay unread, a healthy connection is reused, and the next request opens a fresh connection after a failed login, an observed disconnect or cancellation of a pending command.
+The tests exercise all seven mail operations against a local IMAP server with synthetic messages. No iCloud credentials are needed. They verify that unread messages stay unread, a healthy connection is reused, and the next request opens a fresh connection after a failed login, an observed disconnect or cancellation of a pending command.
 
 Not implemented:
 
@@ -42,7 +42,7 @@ I wanted a small Go MCP server that I can audit end-to-end before letting an age
 - Every selected mailbox is opened read-only, and no current tool issues a write command.
 - List and search pages default to 25 messages and are capped at 100.
 - Search defaults to the last 30 days, counts first, and refuses to materialize more than 1,000 matching message identifiers.
-- Message bodies are fetched only through an explicit `mail_read` call for one UID.
+- Message bodies are fetched only through an explicit `mail_read` call for one UID. `mail_attachments` requests only the message structure, never file contents.
 - `mail_read` requests at most 256 KiB of encoded body data and returns at most 128 KiB of decoded text. Each value in its `headers` map is capped at 4 KiB. That cap does not apply to separate envelope fields such as `subject` or `to`.
 - List and search return compact envelopes rather than message bodies.
 - Results are returned to the connected MCP client; any retention by that client is outside this server’s boundary.
@@ -129,6 +129,16 @@ During development:
 | `mail_list` | Return compact envelopes in descending mailbox sequence order; default 25, maximum 100, with offset pagination |
 | `mail_search` | Search a default 30-day window, reject more than 1,000 matches, and return a page of at most 100 compact envelopes |
 | `mail_read` | Fetch one UID, prefer non-attachment plain text, fall back to cleaned HTML, and return bounded body/header data with truncation metadata |
+| `mail_attachments` | List metadata for up to 25 explicit attachments on one message without downloading them |
+
+### Inspecting attachments
+
+Call `mail_attachments` with `{"uid": 42}` for `INBOX`, or include `"mailbox"` to use the mailbox where you found the UID. It works even if `mail_read` cannot find readable text.
+
+- The result includes `mailbox`, `uid` and an `attachments` array in message order. Only parts marked `Content-Disposition: attachment` count. An attached multipart group counts once. Inline images and parts with only a filename do not count.
+- An existing message with no attachments returns `[]`. A missing UID is an error. `truncated` is true only if more than 25 attachments matched.
+- Each `filename` and `media_type` is capped at 255 UTF-8 bytes. `filename_truncated` and `media_type_truncated` flag shortened fields. Missing filenames are omitted. Treat names and types as untrusted sender data.
+- `encoded_size_bytes` is the size reported by the mail server before decoding, not the file size on disk. It is omitted for multipart groups and when the IMAP client reports zero, which can also mean unknown.
 
 ## Current limitations
 
@@ -145,7 +155,7 @@ During development:
 These are ideas, not approved contributions. Discuss the scope in an issue first.
 
 - credentialed read-only smoke testing
-- attachment metadata and unsubscribe discovery without payload download or action execution
+- unsubscribe discovery without contacting the sender
 - draft creation before any optional direct-send capability
 - single-message mark, move, and trash operations
 - bulk operations split into preview/plan and explicitly approved apply steps

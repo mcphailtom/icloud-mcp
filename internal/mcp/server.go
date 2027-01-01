@@ -22,6 +22,7 @@ type MailService interface {
 	ListMessages(ctx context.Context, mailbox string, limit, offset int) (*mail.MessageList, error)
 	SearchMessages(ctx context.Context, mailbox string, criteria mail.SearchCriteria, limit, offset int) (*mail.SearchResult, error)
 	ReadMessage(ctx context.Context, mailbox string, uid uint32) (*mail.Message, error)
+	ListAttachments(ctx context.Context, mailbox string, uid uint32) (*mail.AttachmentList, error)
 }
 
 // New constructs an MCP server with iCloud tools registered.

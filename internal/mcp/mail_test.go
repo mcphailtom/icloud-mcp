@@ -2,11 +2,13 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/mcphailtom/icloud-mcp/internal/mail"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -84,10 +86,53 @@ func (m *mockMailService) ReadMessage(_ context.Context, mailbox string, uid uin
 	return &mail.Message{UID: uid, Mailbox: mailbox, Subject: "read", Body: "body", BodyContentType: "text/plain"}, nil
 }
 
+func (m *mockMailService) ListAttachments(_ context.Context, mailbox string, uid uint32) (*mail.AttachmentList, error) {
+	m.lastMailbox = mailbox
+	m.lastUID = uid
+	if m.err != nil {
+		return nil, m.err
+	}
+	return &mail.AttachmentList{Mailbox: mailbox, UID: uid, Attachments: []mail.Attachment{
+		{Filename: "report.pdf", MediaType: "application/pdf", EncodedSizeBytes: 12},
+		{MediaType: "multipart/mixed"},
+	}}, nil
+}
+
 func TestNewRegistersMailTools(t *testing.T) {
-	require.NotPanics(t, func() {
-		_ = New(&mockMailService{})
-	})
+	ctx := t.Context()
+	ct, st := sdk.NewInMemoryTransports()
+	server, err := New(&mockMailService{}).Connect(ctx, st, nil)
+	require.NoError(t, err)
+	defer server.Close()
+	client, err := sdk.NewClient(&sdk.Implementation{Name: "test"}, nil).Connect(ctx, ct, nil)
+	require.NoError(t, err)
+	defer client.Close()
+
+	listed, err := client.ListTools(ctx, nil)
+	require.NoError(t, err)
+	tools := make(map[string]*sdk.Tool)
+	for _, tool := range listed.Tools {
+		require.NotNil(t, tool.Annotations, tool.Name)
+		assert.True(t, tool.Annotations.ReadOnlyHint, tool.Name)
+		tools[tool.Name] = tool
+	}
+	for _, name := range []string{"mail_status", "mail_mailboxes", "mail_count", "mail_list", "mail_search", "mail_read", "mail_attachments"} {
+		require.Contains(t, tools, name)
+	}
+	assert.Equal(t, tools["mail_read"].InputSchema, tools["mail_attachments"].InputSchema)
+
+	result, err := client.CallTool(ctx, &sdk.CallToolParams{Name: "mail_attachments", Arguments: map[string]any{"uid": 7}})
+	require.NoError(t, err)
+	require.False(t, result.IsError, "%v", result.Content)
+	data, err := json.Marshal(result.StructuredContent)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"mailbox":"INBOX", "uid":7, "truncated":false,
+		"attachments":[
+			{"filename":"report.pdf", "filename_truncated":false, "media_type":"application/pdf", "media_type_truncated":false, "encoded_size_bytes":12},
+			{"filename_truncated":false, "media_type":"multipart/mixed", "media_type_truncated":false}
+		]
+	}`, string(data))
 }
 
 func TestMailStatusHandler(t *testing.T) {
@@ -243,6 +288,24 @@ func TestMailReadHandlerValidatesUIDAndDefaultsMailbox(t *testing.T) {
 	assert.Equal(t, mail.DefaultMailbox, mock.lastMailbox)
 	assert.Equal(t, uint32(123), mock.lastUID)
 	assert.Equal(t, "body", output.Body)
+}
+
+func TestMailAttachmentsHandler(t *testing.T) {
+	backendErr := errors.New("fetch failed")
+	mock := &mockMailService{err: backendErr}
+	handler := mailAttachmentsHandler(mock)
+
+	_, _, err := handler(t.Context(), nil, mailReadInput{})
+	require.EqualError(t, err, "uid is required")
+	_, _, err = handler(t.Context(), nil, mailReadInput{Mailbox: "bad\nmailbox", UID: 7})
+	require.EqualError(t, err, "mailbox contains invalid characters")
+	assert.Empty(t, mock.lastMailbox)
+	assert.Zero(t, mock.lastUID)
+
+	_, _, err = handler(t.Context(), nil, mailReadInput{Mailbox: "  Archive  ", UID: 8})
+	require.ErrorIs(t, err, backendErr)
+	assert.Equal(t, "Archive", mock.lastMailbox)
+	assert.Equal(t, uint32(8), mock.lastUID)
 }
 
 func TestHandlersRejectInvalidMailbox(t *testing.T) {

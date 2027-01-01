@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -45,6 +46,27 @@ type imapFixture struct {
 	backend  *imapmemserver.Server
 	sessions atomic.Int32
 	conn     atomic.Pointer[imapserver.Conn]
+
+	fetchMu sync.Mutex
+	fetches []fixtureFetch
+}
+
+type fixtureFetch struct {
+	set     imap.NumSet
+	options imap.FetchOptions
+}
+
+type fixtureSession struct {
+	imapserver.SessionIMAP4rev2
+	fixture *imapFixture
+}
+
+func (s *fixtureSession) Fetch(w *imapserver.FetchWriter, set imap.NumSet, options *imap.FetchOptions) error {
+	f := s.fixture
+	f.fetchMu.Lock()
+	f.fetches = append(f.fetches, fixtureFetch{set, *options})
+	f.fetchMu.Unlock()
+	return s.SessionIMAP4rev2.Fetch(w, set, options)
 }
 
 func newIMAPFixture(t *testing.T) *imapFixture {
@@ -54,7 +76,8 @@ func newIMAPFixture(t *testing.T) *imapFixture {
 		NewSession: func(conn *imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
 			f.sessions.Add(1)
 			f.conn.Store(conn)
-			return f.backend.NewSession(), nil, nil
+			session := f.backend.NewSession().(imapserver.SessionIMAP4rev2)
+			return &fixtureSession{session, f}, nil, nil
 		},
 		InsecureAuth: true,
 		Caps:         imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapIMAP4rev2: {}},
@@ -76,7 +99,7 @@ func newIMAPFixture(t *testing.T) *imapFixture {
 	return f
 }
 
-func (f *imapFixture) addUser(t *testing.T) {
+func (f *imapFixture) addUser(t *testing.T) *imapmemserver.User {
 	t.Helper()
 	user := imapmemserver.NewUser(fixtureEmail, fixturePassword)
 	require.NoError(t, user.Create("INBOX", nil))
@@ -98,6 +121,7 @@ func (f *imapFixture) addUser(t *testing.T) {
 		sent = sent.Add(time.Minute)
 	}
 	f.backend.AddUser(user)
+	return user
 }
 
 func (f *imapFixture) assertReadOnly(t *testing.T) {
@@ -172,6 +196,58 @@ func TestClientReadOnlyWorkflow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before.Unseen, after.Unseen)
 	assert.Equal(t, int32(1), f.sessions.Load())
+}
+
+func TestClientListAttachments(t *testing.T) {
+	f := newIMAPFixture(t)
+	user := f.addUser(t)
+	ctx, client := t.Context(), f.client
+	file := strings.NewReader("Content-Type: application/pdf; name=old.pdf\r\n" +
+		"Content-Disposition: attachment; filename=report.pdf\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\nYWJjZA==")
+	added, err := user.Append("INBOX", file, &imap.AppendOptions{})
+	require.NoError(t, err)
+
+	_, err = client.ListAttachments(ctx, "", 0)
+	require.EqualError(t, err, "uid is required")
+	_, err = client.ListAttachments(ctx, "bad\nmailbox", 1)
+	require.EqualError(t, err, "mailbox contains invalid characters")
+	assert.Zero(t, f.sessions.Load())
+
+	before, err := client.Status(ctx)
+	require.NoError(t, err)
+	require.Equal(t, uint32(2), before.Unseen)
+	for _, tt := range []struct {
+		uid  uint32
+		want []Attachment
+	}{
+		{1, []Attachment{}},
+		{2, []Attachment{{MediaType: "multipart/alternative"}}},
+		{uint32(added.UID), []Attachment{{Filename: "report.pdf", MediaType: "application/pdf", EncodedSizeBytes: 8}}},
+	} {
+		got, err := client.ListAttachments(ctx, "", tt.uid)
+		require.NoError(t, err)
+		assert.Equal(t, &AttachmentList{Mailbox: "INBOX", UID: tt.uid, Attachments: tt.want}, got)
+		f.assertReadOnly(t)
+	}
+
+	missing, err := client.ListAttachments(ctx, " Archive ", 1)
+	require.EqualError(t, err, "message uid 1 not found")
+	assert.Nil(t, missing)
+	f.assertReadOnly(t)
+	after, err := client.Status(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, before.Unseen, after.Unseen)
+	assert.Equal(t, int32(1), f.sessions.Load())
+
+	f.fetchMu.Lock()
+	defer f.fetchMu.Unlock()
+	wantUIDs := []imap.UID{1, 2, added.UID, 1}
+	require.Len(t, f.fetches, len(wantUIDs))
+	for i, uid := range wantUIDs {
+		assert.Equal(t, imap.UIDSetNum(uid), f.fetches[i].set)
+		assert.Equal(t, imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}, f.fetches[i].options)
+	}
 }
 
 func TestClientRetriesAfterLoginFailure(t *testing.T) {

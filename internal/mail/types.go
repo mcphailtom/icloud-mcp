@@ -23,6 +23,10 @@ const (
 	MaxReadBodyFetchBytes = 256 * 1024
 	// MaxHeaderValueBytes is the maximum value size returned for one header.
 	MaxHeaderValueBytes = 4 * 1024
+	// MaxAttachments limits the number of attachments listed for one message.
+	MaxAttachments = 25
+	// MaxAttachmentFieldBytes bounds each filename and media type independently.
+	MaxAttachmentFieldBytes = 255
 )
 
 // Mailbox describes an IMAP mailbox and optional message counts.
@@ -79,6 +83,23 @@ type SearchResult struct {
 type CountResult struct {
 	Mailbox string `json:"mailbox"`
 	Count   int    `json:"count"`
+}
+
+// Attachment describes an explicit attachment. Its size, when present, is encoded, not decoded.
+type Attachment struct {
+	Filename           string `json:"filename,omitempty"`
+	FilenameTruncated  bool   `json:"filename_truncated"`
+	MediaType          string `json:"media_type"`
+	MediaTypeTruncated bool   `json:"media_type_truncated"`
+	EncodedSizeBytes   uint32 `json:"encoded_size_bytes,omitempty"`
+}
+
+// AttachmentList reports attachments in message order. Truncated means more were omitted.
+type AttachmentList struct {
+	Mailbox     string       `json:"mailbox"`
+	UID         uint32       `json:"uid"`
+	Attachments []Attachment `json:"attachments"`
+	Truncated   bool         `json:"truncated"`
 }
 
 // Message contains headers and the preferred readable body for one message.

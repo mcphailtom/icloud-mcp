@@ -4,7 +4,7 @@ This file provides guidance to AI coding agents when working with code in this r
 
 ## Project Overview
 
-`icloud-mcp` is currently a read-only MCP server for one iCloud Mail account over IMAP. It exposes six bounded tools over stdio, authenticates with an app-specific password, and keeps credentials and message data in process memory only. SMTP, message writes/organization, Calendar, Contacts, and attachment download are not implemented.
+`icloud-mcp` is currently a read-only MCP server for one iCloud Mail account over IMAP. It exposes seven bounded tools over stdio, authenticates with an app-specific password, and keeps credentials and message data in process memory only. SMTP, message writes/organization, Calendar, Contacts, and attachment download are not implemented.
 
 ## Build and Development Commands
 
@@ -105,11 +105,12 @@ return server.Run(ctx, &mcp.StdioTransport{})
 ## Key Design Decisions
 
 - **Read-only current surface** — every registered tool is annotated read-only, every selected mailbox uses IMAP read-only mode, and no current operation writes remote state.
-- **Canonical mail policy** — mailbox defaults, page caps, recent-window behavior, the 1,000-match search ceiling, and body/header limits belong to `internal/mail`.
+- **Canonical mail policy** — mailbox defaults, page caps, recent-window behavior, the 1,000-match search ceiling, and limits on attachment metadata, bodies and headers belong to `internal/mail`.
 - **Connection lifecycle** — open the IMAP connection on the first tool call, retain one healthy client, and serialize connection establishment, commands, and shutdown with a single-slot channel.
 - **Cancellation boundary** — MCP request cancellation is best-effort; the 60-second local timeout includes waiting for the slot. Cancelled waiters leave the connection alone. During a command, the context branch detaches and asynchronously closes the active client, but callback completion can race that cleanup.
 - **No persistence** — credentials, connection state, and mail data live in process memory only. No database, cache, queue, manifest, or configuration file exists.
 - **Bounded reads** — list/search pages default to 25 and cap at 100; search refuses more than 1,000 matches; message reads cap fetched body bytes, returned text, and values in the `headers` map, not separate envelope fields.
 - **Message body extraction** — prefer a non-attachment `text/plain` part, fall back to cleaned `text/html`, and return explicit truncation metadata.
-- **Test boundary** — MCP handler tests replace `MailService`. Mail integration tests use the private `newClient` constructor to connect the real IMAP client to an in-memory server on loopback. Production `mail.New` always uses `dialTLS`. The command packages, production TLS and live iCloud remain outside automated coverage.
+- **Attachment metadata** — `mail_attachments` fetches only the UID and extended `BODYSTRUCTURE`, independent of readable text. List at most 25 explicit attachments, skipping the children of attached groups. Cap filenames and media types at 255 UTF-8 bytes each, flag field and list truncation separately, and report only positive encoded sizes.
+- **Test boundary** — MCP handler and in-memory protocol tests replace `MailService`. Mail integration tests use the private `newClient` constructor to connect the real IMAP client to an in-memory server on loopback and inspect the server's decoded fetch requests. Production `mail.New` always uses `dialTLS`. The command packages, production TLS and live iCloud remain outside automated coverage.
 - **Future capabilities are undecided** — writes, SMTP, organization, bulk workflows, Calendar, and Contacts are candidates rather than current architecture. Agree behavior, ownership, state, failure semantics, dependencies, and validation before implementation.

@@ -63,6 +63,18 @@ type mailReadInput struct {
 	UID     uint32 `json:"uid" jsonschema:"IMAP UID of the single message to read"`
 }
 
+func (input *mailReadInput) normalize() error {
+	mailbox, err := mail.NormalizeMailbox(input.Mailbox)
+	if err != nil {
+		return err
+	}
+	if input.UID == 0 {
+		return fmt.Errorf("uid is required")
+	}
+	input.Mailbox = mailbox
+	return nil
+}
+
 func registerMailTools(server *sdk.Server, mailClient MailService) {
 	readOnly := &sdk.ToolAnnotations{ReadOnlyHint: true}
 
@@ -107,6 +119,13 @@ func registerMailTools(server *sdk.Server, mailClient MailService) {
 		Description: "Read headers and the preferred text body for one message UID.",
 		Annotations: readOnly,
 	}, mailReadHandler(mailClient))
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name:        "mail_attachments",
+		Title:       "Mail attachments",
+		Description: "List up to 25 explicit attachments for one message UID without fetching content. Sizes are encoded bytes, not decoded file sizes.",
+		Annotations: readOnly,
+	}, mailAttachmentsHandler(mailClient))
 }
 
 func mailStatusHandler(mailClient MailService) sdk.ToolHandlerFor[mailStatusInput, mailStatusOutput] {
@@ -201,19 +220,29 @@ func mailSearchHandler(mailClient MailService) sdk.ToolHandlerFor[mailSearchInpu
 
 func mailReadHandler(mailClient MailService) sdk.ToolHandlerFor[mailReadInput, mail.Message] {
 	return func(ctx context.Context, _ *sdk.CallToolRequest, input mailReadInput) (*sdk.CallToolResult, mail.Message, error) {
-		mailbox, err := mail.NormalizeMailbox(input.Mailbox)
-		if err != nil {
+		if err := input.normalize(); err != nil {
 			return nil, mail.Message{}, err
 		}
-		if input.UID == 0 {
-			return nil, mail.Message{}, fmt.Errorf("uid is required")
-		}
 
-		message, err := mailClient.ReadMessage(ctx, mailbox, input.UID)
+		message, err := mailClient.ReadMessage(ctx, input.Mailbox, input.UID)
 		if err != nil {
 			return nil, mail.Message{}, err
 		}
 		return nil, *message, nil
+	}
+}
+
+func mailAttachmentsHandler(mailClient MailService) sdk.ToolHandlerFor[mailReadInput, mail.AttachmentList] {
+	return func(ctx context.Context, _ *sdk.CallToolRequest, input mailReadInput) (*sdk.CallToolResult, mail.AttachmentList, error) {
+		if err := input.normalize(); err != nil {
+			return nil, mail.AttachmentList{}, err
+		}
+
+		attachments, err := mailClient.ListAttachments(ctx, input.Mailbox, input.UID)
+		if err != nil {
+			return nil, mail.AttachmentList{}, err
+		}
+		return nil, *attachments, nil
 	}
 }
 
